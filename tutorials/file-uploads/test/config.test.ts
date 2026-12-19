@@ -12,6 +12,15 @@ describe('loadConfig', () => {
     expect(config.trustProxy).toBe(0);
   });
 
+  test('PUBLIC_URL loses its trailing slashes, so links never get an empty segment', () => {
+    expect(loadConfig({ PUBLIC_URL: 'https://files.example.com/' }).publicUrl).toBe(
+      'https://files.example.com',
+    );
+    expect(loadConfig({ PUBLIC_URL: 'https://example.com/app//' }).publicUrl).toBe(
+      'https://example.com/app',
+    );
+  });
+
   test('production refuses to start without APP_SECRET and PUBLIC_URL', () => {
     expect(() => loadConfig({ NODE_ENV: 'production' })).toThrow('APP_SECRET must be set');
     expect(() => loadConfig({ NODE_ENV: 'production', APP_SECRET: 'p'.repeat(40) })).toThrow(

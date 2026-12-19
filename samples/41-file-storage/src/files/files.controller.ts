@@ -19,7 +19,8 @@ export class FilesController {
     return this.files.save(ctx.params.disk, ctx.params.name, new Response(ctx.req.body));
   }
 
-  // Proxies the bytes. On an S3 disk, `/url` hands out a presigned link instead.
+  // Proxies the bytes. `/url` hands out a signed link instead, which the bucket (on the S3 disk)
+  // or StorageModule's route (on the local disk) serves without this controller.
   @Get('/:disk/:name', { params: FileParams })
   async download(ctx: Ctx<'/:disk/:name', { params: typeof FileParams }>) {
     const { body, type } = await this.files.open(ctx.params.disk, ctx.params.name);

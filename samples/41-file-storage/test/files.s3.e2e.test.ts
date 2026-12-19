@@ -22,7 +22,7 @@ describe.skipIf(!ENDPOINT)('files API, S3 disk (TEST_S3_ENDPOINT)', () => {
     app = await Test.createTestingModule({
       imports: [
         AppModule.forRoot({
-          localRoot: root,
+          local: { root, url: '/downloads', secret: 'sample-41-test-secret-sample-41-test-secret' },
           keyPrefix: PREFIX,
           s3: {
             endpoint: ENDPOINT,

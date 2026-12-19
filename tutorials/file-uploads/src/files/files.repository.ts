@@ -42,15 +42,6 @@ export class FilesRepository {
       .get({ id, ownerId });
   }
 
-  /** For download links, which carry a signed file id instead of a user. */
-  findById(id: string): FileRecord | null {
-    return this.db
-      .query<FileRecord, { id: string }>(
-        `SELECT ${COLUMNS} FROM files WHERE id = $id AND ready = 1`,
-      )
-      .get({ id });
-  }
-
   delete(id: string): void {
     this.db.query('DELETE FROM files WHERE id = $id').run({ id });
   }

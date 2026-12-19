@@ -2,9 +2,10 @@
 
 A file upload service: each user uploads files, lists and downloads their own, shares them through
 links that expire, and stays within a storage quota. File bytes go to a directory on this machine
-or to an S3-compatible bucket (AWS S3, R2, MinIO) through `bunavel/storage`; file records live in
-SQLite (`bun:sqlite`). Users are identified by signed bearer tokens, and every route is rate
-limited.
+(the built-in `LocalDisk`) or to an S3-compatible bucket (AWS S3, R2, MinIO) through
+`bunavel/storage`; file records live in SQLite (`bun:sqlite`). Users are identified by signed
+bearer tokens, and every API route is rate limited. Download links are the disk's own signed URLs:
+`StorageModule` serves them under `/links` on the local disk, and the bucket serves them on S3.
 
 The step-by-step tutorial that builds it: [File upload service](/docs/tutorials/file-uploads)
 (`docs/content/docs/tutorials/file-uploads.mdx`).
@@ -20,7 +21,7 @@ bun run token ada       # an API token for the user "ada" (at most 90 days)
 | Variable         | Default                        | What it does                                       |
 | ---------------- | ------------------------------ | -------------------------------------------------- |
 | `APP_SECRET`     | a dev value; required in prod  | Signs API tokens and download links (32+ chars).   |
-| `PUBLIC_URL`     | `http://localhost:$PORT`; prod | The base URL of download links.                    |
+| `PUBLIC_URL`     | `http://localhost:$PORT`; prod | The base URL of local-disk download links.         |
 | `DATABASE_PATH`  | `data/files.sqlite`            | The SQLite database.                               |
 | `STORAGE_DRIVER` | `local`                        | `local` (`STORAGE_DIR`) or `s3` (`S3_*` variables) |
 | `STORAGE_DIR`    | `data/files`                   | Where the local driver writes files.               |
@@ -61,12 +62,13 @@ without `TEST_S3_ENDPOINT` it is skipped.
 with `/app/data` as a volume. In production (`NODE_ENV=production`) the app refuses to start
 without `APP_SECRET` and `PUBLIC_URL`.
 
-Tokens and links can't be revoked one by one: rotating `APP_SECRET` revokes all of them. Keep
-tokens short-lived, or add a token id and a deny-list (see the tutorial).
+Tokens and links can't be revoked one by one: rotating `APP_SECRET` revokes every token, and every
+link on the local disk (S3 links are signed with the bucket's keys and last at most seven days).
+Keep tokens short-lived, or add a token id and a deny-list (see the tutorial).
 
 ## Docs
 
-- [File storage](/docs/application/file-storage)
+- [File storage](/docs/application/file-storage) (`LocalDisk` and its signed URLs)
 - [File upload](/docs/http/file-upload)
 - [Authentication](/docs/security/authentication)
 - [Rate limiting](/docs/security/rate-limiting)

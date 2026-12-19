@@ -58,7 +58,8 @@ export function loadConfig(env: Env = process.env): AppConfig {
   const trustProxy = wholeNumber(env, 'TRUST_PROXY', 0, 0);
 
   return {
-    publicUrl: required(env, 'PUBLIC_URL', `http://localhost:${port}`),
+    // Without a trailing slash, so `${publicUrl}/links` has no empty segment.
+    publicUrl: required(env, 'PUBLIC_URL', `http://localhost:${port}`).replace(/\/+$/, ''),
     secret,
     databasePath: env.DATABASE_PATH ?? 'data/files.sqlite',
     storage:

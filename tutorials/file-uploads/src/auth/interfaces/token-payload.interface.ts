@@ -1,5 +1,6 @@
 /** Who a bearer token belongs to. */
 export interface UserToken {
+  /** What the token is for, so a kind of token added later can't pass as a user's. */
   typ: 'user';
   /** The user id. */
   sub: string;
@@ -7,12 +8,5 @@ export interface UserToken {
   exp: number;
 }
 
-/** Which file a download link opens. */
-export interface LinkToken {
-  typ: 'link';
-  /** The file id. */
-  file: string;
-  exp: number;
-}
-
-export type TokenPayload = UserToken | LinkToken;
+/** Every kind of token the app signs. */
+export type TokenPayload = UserToken;

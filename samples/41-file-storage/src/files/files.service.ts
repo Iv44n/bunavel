@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException, inject } from 'bunavel';
-import { isNoSuchKey, S3Disk, Storage, type Disk, type StorageData } from 'bunavel/storage';
+import { isNoSuchKey, Storage, type Disk, type StorageData } from 'bunavel/storage';
 import { FILES_OPTIONS } from './files.constants';
 import type { StoredFile } from './interfaces/stored-file.interface';
 
@@ -70,13 +70,17 @@ export class FilesService {
     return this.save(target, name, new Response(body));
   }
 
-  /** A signed download URL. Only S3 disks can sign one; the local disk serves through the app. */
+  /**
+   * A signed download URL, on either disk: the bucket serves an S3 one, and `StorageModule`
+   * serves a local one under the disk's `url`. It downloads as an attachment, like `open()`.
+   */
   presign(disk: string, name: string, expiresIn: number): { url: string; expiresIn: number } {
-    const from = this.disk(disk);
+    const url = this.disk(disk).presign(this.key(name), {
+      expiresIn,
+      contentDisposition: `attachment; filename="${name}"`,
+    });
 
-    if (!(from instanceof S3Disk)) throw new BadRequestException(`The ${disk} disk can't presign`);
-
-    return { url: from.presign(this.key(name), { expiresIn }), expiresIn };
+    return { url, expiresIn };
   }
 
   async remove(disk: string, name: string): Promise<void> {

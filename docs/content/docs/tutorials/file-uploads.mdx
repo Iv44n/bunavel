@@ -22,13 +22,14 @@ The finished app is in the repository under
 | `GET /files/:id`        | Download one of your files.                            |
 | `DELETE /files/:id`     | Delete one of your files.                              |
 | `POST /files/:id/links` | Create a download link that expires.                   |
-| `GET /links/:token`     | Open a download link, without an account.              |
+| `GET /links/...`        | Open a download link, without an account.              |
 | `GET /me`               | Who your token belongs to.                             |
 
-Along the way you meet [file storage](/docs/application/file-storage) with named disks,
-[file uploads](/docs/http/file-upload), [authentication](/docs/security/authentication) with your
-own token scheme, [rate limiting](/docs/security/rate-limiting) and testing. Every request is
-checked against the same rules:
+Along the way you meet [file storage](/docs/application/file-storage) with named disks, the
+built-in local disk and its signed URLs, [file uploads](/docs/http/file-upload),
+[authentication](/docs/security/authentication) with your own token scheme,
+[rate limiting](/docs/security/rate-limiting) and testing. Every request is checked against the
+same rules:
 
 - A user is whoever a signed bearer token names. The server never takes a user id from the client.
 - A user sees only their own files. Someone else's file answers 404, exactly like a missing one.
@@ -169,7 +170,8 @@ export function loadConfig(env: Env = process.env): AppConfig {
   const trustProxy = wholeNumber(env, 'TRUST_PROXY', 0, 0);
 
   return {
-    publicUrl: required(env, 'PUBLIC_URL', `http://localhost:${port}`),
+    // Without a trailing slash, so `${publicUrl}/links` has no empty segment.
+    publicUrl: required(env, 'PUBLIC_URL', `http://localhost:${port}`).replace(/\/+$/, ''),
     secret,
     databasePath: env.DATABASE_PATH ?? 'data/files.sqlite',
     storage:
@@ -232,7 +234,8 @@ placeholder that fails the length check on purpose, so a copied file can't run w
 # Signs API tokens and download links: at least 32 random characters, e.g. `openssl rand -base64 48`.
 # Required in production; this placeholder is refused on purpose.
 APP_SECRET=change-me
-# The base URL download links point at. Required in production.
+# The base URL download links point at on the local disk; a path in it (/app) prefixes /links.
+# Required in production.
 PUBLIC_URL=http://localhost:3000
 PORT=3000
 
@@ -263,73 +266,29 @@ configured with S3 options (Bun's native `S3Client`, no AWS SDK) or with any obj
 the `Disk` interface. That interface is what lets the same code write to a local directory today
 and a bucket tomorrow.
 
-Write a disk on the local file system with `Bun.file()` and `Bun.write()`. The important part is
-how a key becomes a path: empty, `.` and `..` segments are refused, so no key can reach outside the
-root directory.
+For the directory, use the built-in `LocalDisk`. A disk on the local file system looks like a few
+lines around `Bun.file()` and `Bun.write()`, but the parts that matter for an upload service are
+easy to get wrong, and `LocalDisk` already does them:
 
-```ts title="src/storage/local-disk.ts"
-/**
- * A disk on this machine: each key is a file under `root`, read and written with `Bun.file()` and
- * `Bun.write()`. `Storage` uses it exactly like an S3 bucket.
- */
-export class LocalDisk implements Disk {
-  constructor(readonly root: string) {}
-
-  /** The file for a key. Empty, `.` and `..` segments are refused, so a key can't leave `root`. */
-  private path(key: string): string {
-    const parts = key.replace(/^\/+|\/+$/g, '').split('/');
-
-    if (parts.some((part) => part === '' || part === '.' || part === '..' || part.includes('\\')))
-      throw new TypeError(`LocalDisk: invalid key "${key}"`);
-
-    return join(this.root, ...parts);
-  }
-
-  private async existing(key: string) {
-    const file = Bun.file(this.path(key));
-
-    if (!(await file.exists())) throw new NoSuchKeyError(key);
-
-    return file;
-  }
-
-  /** Writes to a temporary file, then renames it into place: readers never see half a file. */
-  async write(key: string, data: StorageData): Promise<number> {
-    const path = this.path(key);
-    const temp = `${path}.${crypto.randomUUID()}.tmp`;
-
-    await mkdir(dirname(path), { recursive: true });
-
-    try {
-      const body = data instanceof Request ? new Response(data.body) : data;
-      const bytes = await Bun.write(temp, body as Parameters<typeof Bun.write>[1]);
-
-      await rename(temp, path);
-
-      return bytes;
-    } catch (error) {
-      await rm(temp, { force: true });
-
-      throw error;
-    }
-  }
-```
-
-The rest of the class is short: `text()`, `bytes()`, `stream()`, `exists()`, `stat()` and
-`delete()` wrap `Bun.file()` and `node:fs/promises`, a missing file rejects with
-`code: 'NoSuchKey'` as S3 does, `list()` reads the directory, and `presign()` throws, since only
-the app can serve a local file. The full file is
-[`src/storage/local-disk.ts`](https://github.com/bunavel/bunavel/tree/main/tutorials/file-uploads/src/storage/local-disk.ts).
+- **S3's semantics.** A missing key rejects with `code: 'NoSuchKey'`, `delete()` of a missing key
+  succeeds, and `list()` pages in S3's response shape, so code written against the local disk
+  behaves the same on a bucket.
+- **Atomic writes.** Each write goes to a temporary file and is renamed into place, so a download
+  never sees half an upload, and a failed write leaves nothing behind.
+- **Keys stay inside the root.** `..` segments, absolute paths, NUL bytes and paths that leave the
+  root through a symlink are refused, so no key can reach a file outside the directory.
+- **Signed URLs.** Given a `url` and a `secret`, `presign()` signs download URLs that expire, as
+  S3's do, and `StorageModule` serves them, with `Range` support. Step 7 uses them for download
+  links.
 
 Register one disk, `files`, in the root module. It is a `LocalDisk` or a set of S3 options,
 depending on the configuration; nothing else in the app knows which:
 
 ```ts title="src/app.module.ts"
 import { Module, type DynamicModule } from 'bunavel';
-import { StorageModule } from 'bunavel/storage';
+import { LocalDisk, StorageModule } from 'bunavel/storage';
 import type { AppConfig } from './config/app-config';
 import { ConfigModule } from './config/config.module';
-import { LocalDisk } from './storage/local-disk';
 
 @Module({})
 export class AppModule {
@@ -342,7 +301,9 @@ export class AppModule {
         ConfigModule.forRoot(config),
         // One disk, `files`: a directory on this machine or an S3 bucket. The code above it is the same.
         StorageModule.forRoot({
-          disks: { files: storage.driver === 'local' ? new LocalDisk(storage.root) : storage.s3 },
+          disks: {
+            files: storage.driver === 'local' ? new LocalDisk({ root: storage.root }) : storage.s3,
+          },
           default: 'files',
         }),
       ],
@@ -350,6 +311,9 @@ export class AppModule {
   }
 }
 ```
+
+[File storage](/docs/application/file-storage#local-disk) lists everything `LocalDisk` does, and
+where a directory can't behave like a bucket.
 
 `AppModule.forRoot(config)` is a [dynamic module](/docs/fundamentals/dynamic-modules): `main.ts`
 builds it from the environment and tests build it from their own config. There is nothing to
@@ -359,12 +323,13 @@ call yet; the next step adds the first route.
 
 Each request carries `Authorization: Bearer <token>`. A token is a small JSON payload and an
 HMAC-SHA256 signature of it, made with `APP_SECRET`. Anyone can read a token, but only the server
-can make one, and changing a single character breaks the signature. The same class signs the
-download links in step 7, so every payload says what it is for:
+can make one, and changing a single character breaks the signature. Every payload says what it is
+for, so a kind of token you add later can't pass as a user's:
 
 ```ts title="src/auth/interfaces/token-payload.interface.ts"
 /** Who a bearer token belongs to. */
 export interface UserToken {
+  /** What the token is for, so a kind of token added later can't pass as a user's. */
   typ: 'user';
   /** The user id. */
   sub: string;
@@ -372,15 +337,8 @@ export interface UserToken {
   exp: number;
 }
 
-/** Which file a download link opens. */
-export interface LinkToken {
-  typ: 'link';
-  /** The file id. */
-  file: string;
-  exp: number;
-}
-
-export type TokenPayload = UserToken | LinkToken;
+/** Every kind of token the app signs. */
+export type TokenPayload = UserToken;
 ```
 
 ```ts title="src/auth/tokens.service.ts"
@@ -430,11 +388,11 @@ export class Tokens {
 compares in constant time (see [Encryption and hashing](/docs/security/encryption-and-hashing)).
 `Tokens` is a plain class, so a command-line script can use it without the app.
 
-User ids end up in storage keys, so they are limited to safe characters. Tokens live at most 90
-days, for a reason the callout below explains:
+User ids are limited to safe characters, so one can be logged or shown as it is. Tokens live at
+most 90 days, for a reason the callout below explains:
 
 ```ts title="src/auth/auth.constants.ts"
-/** User ids: letters, digits, `_` and `-`. They become part of storage keys, so nothing else. */
+/** User ids: letters, digits, `_` and `-`. Nothing else, so an id is safe to log and to show. */
 export const USER_ID = /^[\w-]{1,64}$/;
 
 /** The longest an API token may live. Tokens can't be revoked one by one, so keep them short. */
@@ -455,7 +413,7 @@ import { USER_ID } from './auth.constants';
 import { MeController } from './me.controller';
 import { Tokens } from './tokens.service';
 
-/** The user behind `Authorization: Bearer <token>`, or null. Link tokens are not accepted here. */
+/** The user behind `Authorization: Bearer <token>`, or null. Only `typ: 'user'` tokens are accepted. */
 export function userFromToken(tokens: Tokens, ctx: RequestContext) {
   const [scheme, token] = (ctx.headers.get('authorization') ?? '').split(' ');
 
@@ -548,10 +506,11 @@ console.log(new Tokens(loadConfig().secret).sign({ typ: 'user', sub: userId, exp
 
 <Callout type="warn">
   A signed token is valid until it expires: there is no list of tokens to delete one from. The only
-  way to revoke tokens early is to rotate `APP_SECRET`, which revokes every token and every download
-  link at once. That is why tokens are capped at 90 days. If you need to revoke one user's tokens,
-  add a token id (`jti`) to the payload and check it against a deny-list, or store a token version
-  per user, bump it to revoke, and compare it in `userFromToken`.
+  way to revoke tokens early is to rotate `APP_SECRET`, which revokes every token at once (and, on
+  the local disk, every download link from step 7). That is why tokens are capped at 90 days. If you
+  need to revoke one user's tokens, add a token id (`jti`) to the payload and check it against a
+  deny-list, or store a token version per user, bump it to revoke, and compare it in
+  `userFromToken`.
 </Callout>
 
 <Callout title="Hint">
@@ -566,11 +525,10 @@ so `main.ts` and the tests share it:
 ```ts title="src/app.module.ts"
 import { Module, type Application, type DynamicModule } from 'bunavel';
 import { AuthGuard } from 'bunavel/auth';
-import { StorageModule } from 'bunavel/storage';
+import { LocalDisk, StorageModule } from 'bunavel/storage';
 import type { AppConfig } from './config/app-config';
 import { ConfigModule } from './config/config.module';
 import { AuthModule } from './auth/auth.module';
-import { LocalDisk } from './storage/local-disk';
 
 @Module({})
 export class AppModule {
@@ -583,7 +541,9 @@ export class AppModule {
         ConfigModule.forRoot(config),
         // One disk, `files`: a directory on this machine or an S3 bucket. The code above it is the same.
         StorageModule.forRoot({
-          disks: { files: storage.driver === 'local' ? new LocalDisk(storage.root) : storage.s3 },
+          disks: {
+            files: storage.driver === 'local' ? new LocalDisk({ root: storage.root }) : storage.s3,
+          },
           default: 'files',
         }),
         AuthModule,
@@ -757,15 +717,6 @@ export class FilesRepository {
       .get({ id, ownerId });
   }
 
-  /** For download links, which carry a signed file id instead of a user. */
-  findById(id: string): FileRecord | null {
-    return this.db
-      .query<FileRecord, { id: string }>(
-        `SELECT ${COLUMNS} FROM files WHERE id = $id AND ready = 1`,
-      )
-      .get({ id });
-  }
-
   delete(id: string): void {
     this.db.query('DELETE FROM files WHERE id = $id').run({ id });
   }
@@ -818,12 +769,11 @@ export const LinkBody = z.object({
   /** Seconds until the link stops working: up to seven days, one hour by default. */
   expiresIn: z.number().int().min(1).max(604_800).default(3600),
 });
-
-export const LinkParams = z.object({ token: z.string().max(1024) });
 ```
 
-The service stores each upload under a key it makes up, `users/<owner>/<id>`, with a UUIDv7 id.
-The client's file name never reaches the storage layer. It is kept for display, without
+The service stores each upload under a key it makes up, `files/<id>`, with a UUIDv7 id. Who owns
+the file is recorded in SQLite, not in the key, and the client's file name never reaches the
+storage layer. It is kept for display, without
 characters that could hide or reorder text, and cut to 200 code points (not UTF-16 units, so an
 emoji at the cut isn't split in half):
 
@@ -875,7 +825,7 @@ export class FilesService {
   }
 
   /**
-   * Stores an upload under a key the server picks (`users/<owner>/<id>`), never the client's
+   * Stores an upload under a key the server picks (`files/<id>`), never the client's
    * file name.
    */
   async upload(ownerId: string, file: File): Promise<StoredFile> {
@@ -886,7 +836,7 @@ export class FilesService {
       name: displayName(file.name),
       type: file.type || 'application/octet-stream',
       size: file.size,
-      storageKey: `${this.config.keyPrefix}users/${ownerId}/${id}`,
+      storageKey: `${this.config.keyPrefix}files/${id}`,
       createdAt: new Date().toISOString(),
     };
 
@@ -936,24 +886,33 @@ A download must never be rendered by the browser as part of your site: an upload
 file could run scripts with your cookies. `attachment` makes the browser save the file and
 `nosniff` stops it from guessing a different type. The name goes in twice, as RFC 5987
 `filename*` for any language and as an ASCII `filename` with quotes replaced, so a crafted name
-can't add header parameters:
+can't add header parameters. `attachment()` builds that header on its own, because the download
+links in step 7 need it too:
 
 ```ts title="src/files/utils/download-response.util.ts"
 import type { FileRecord } from '../interfaces/stored-file.interface';
 
 /**
+ * `attachment`, so the browser saves the file rather than rendering it. The name goes in
+ * `filename*` (RFC 5987, any language) with an ASCII-only `filename` fallback, so the header is
+ * plain ASCII and a crafted name can't add parameters.
+ */
+export function attachment(name: string): string {
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+/**
  * A download of a stored file. `attachment` and `nosniff` make the browser save it rather than
- * render it, so an uploaded HTML or SVG file can't run as a page of this site. The name goes in
- * `filename*` (RFC 5987, any language) with an ASCII-only `filename` fallback.
+ * render it, so an uploaded HTML or SVG file can't run as a page of this site.
  */
 export function downloadResponse(file: FileRecord, body: ReadableStream<Uint8Array>): Response {
-  const ascii = file.name.replace(/[^\x20-\x7e]|["\\]/g, '_');
-
   return new Response(body, {
     headers: {
       'content-type': file.type,
       'content-length': String(file.size),
-      'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      'content-disposition': attachment(file.name),
       'x-content-type-options': 'nosniff',
       'cache-control': 'private, no-store',
     },
@@ -1057,7 +1016,7 @@ HTTP/1.1 401 Unauthorized
 [{"id":"01a2750d-0e22-7375-b805-0a6fd06f5fd5","name":"hello.txt","type":"text/plain;charset=utf-8","size":19,"createdAt":"2026-12-14T14:55:19.586Z"}]
 ```
 
-The file is now at `data/files/users/ada/01a2750d-0e22-7375-b805-0a6fd06f5fd5`. Download it:
+The file is now at `data/files/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5`. Download it:
 
 ```sh
 curl -i localhost:3000/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5 -H "authorization: Bearer $TOKEN"
@@ -1090,65 +1049,74 @@ curl -X DELETE localhost:3000/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5 -H "aut
 
 ## 7. Expiring download links
 
-A download link lets someone without an account fetch one file, until it expires. It is another
-signed token, `{ typ: 'link', file, exp }`, in the URL path. Nothing is stored: the signature
-proves the server made the link, and the expiry is inside the signed payload, so it can't be
-extended. Add two methods to the service:
+A download link lets someone without an account fetch one file, until it expires. That is what a
+presigned URL is: S3 signs one for an object in a bucket, and `LocalDisk` signs one for a file in
+its directory. Nothing is stored: the signature proves the server made the link, and the expiry is
+part of what is signed, so it can't be extended.
+
+Give the local disk a `url`, where its links point, and a `secret` to sign them with.
+`StorageModule` finds a `LocalDisk` with a `url` and serves its signed URLs on that path, `/links`
+here, with no controller of yours:
+
+```ts title="src/app.module.ts"
+/**
+ * The key download links are signed with, derived from APP_SECRET: one secret to configure, but
+ * links and API tokens never share a key. Rotating APP_SECRET still revokes both.
+ */
+function linkSecret(secret: string): string {
+  return new Bun.CryptoHasher('sha256', secret).update('download-links').digest('hex');
+}
+
+        // One disk, `files`: a directory on this machine or an S3 bucket. The code above it is
+        // the same. The local disk signs download links that StorageModule serves under /links.
+        StorageModule.forRoot({
+          disks: {
+            files:
+              storage.driver === 'local'
+                ? new LocalDisk({
+                    root: storage.root,
+                    url: `${config.publicUrl}/links`,
+                    secret: linkSecret(config.secret),
+                  })
+                : storage.s3,
+          },
+          default: 'files',
+        }),
+```
+
+`secret` must be at least 32 characters; the hex HMAC is 64. Deriving it keeps a single
+`APP_SECRET` to configure while the tokens from step 4 and the links are signed with different
+keys.
+
+Add `createLink` to the service. `storage.presign()` signs a URL for the file's key on whichever
+disk `files` is:
 
 ```ts title="src/files/files.service.ts"
-import {
-  HttpException,
-  Injectable,
-  NotFoundException,
-  PayloadTooLargeException,
-  inject,
-} from 'bunavel';
-import { Storage } from 'bunavel/storage';
-import { Tokens } from '../auth/tokens.service';
-// ...
+import { attachment } from './utils/download-response.util';
 
-@Injectable()
-export class FilesService {
-  private readonly storage = inject(Storage);
-  private readonly files = inject(FilesRepository);
-  private readonly tokens = inject(Tokens);
-  private readonly config = inject(APP_CONFIG);
-
-  // ...
-
-  /** A link anyone can open until it expires. Deleting the file makes it stop working. */
+  /**
+   * A link anyone can open until it expires, signed by the disk: the bucket serves it on S3, and
+   * `StorageModule` serves it on the local disk. Deleting the file makes it stop working.
+   */
   createLink(id: string, ownerId: string, expiresIn: number): { url: string; expiresAt: string } {
     const file = this.get(id, ownerId);
-    const exp = Math.floor(Date.now() / 1000) + expiresIn;
-    const token = this.tokens.sign({ typ: 'link', file: file.id, exp });
+    const url = this.storage.presign(file.storageKey, {
+      expiresIn,
+      // Signed into the URL, so it downloads under its name and can't be switched to `inline`.
+      contentDisposition: attachment(file.name),
+    });
 
-    return {
-      url: `${this.config.publicUrl}/links/${token}`,
-      expiresAt: new Date(exp * 1000).toISOString(),
-    };
+    // Both disks count the expiry from the current second.
+    const expiresAt = new Date((Math.floor(Date.now() / 1000) + expiresIn) * 1000);
+
+    return { url, expiresAt: expiresAt.toISOString() };
   }
-
-  /** The file a link opens: 403 for a forged or altered link, 410 once it has expired. */
-  resolveLink(token: string): FileRecord {
-    const verified = this.tokens.verify(token);
-
-    if (!verified || verified.payload.typ !== 'link')
-      throw new HttpException(403, 'This link is not valid');
-
-    if (verified.expired) throw new HttpException(410, 'This link has expired');
-
-    const file = this.files.findById(verified.payload.file);
-
-    if (!file) throw new NotFoundException('This file no longer exists');
-
-    return file;
-  }
-}
 ```
 
 Only the owner can create a link, since `createLink` starts with `this.get(id, ownerId)`. The
-`typ` check matters in both directions: a link can't be used as a bearer token (step 4 accepts only
-`typ: 'user'`), and a bearer token can't be used as a link.
+`contentDisposition` is part of what is signed, so the link always downloads the file under its
+name, with the same `attachment()` header as `GET /files/:id`; changing it to `inline` breaks the
+signature.
 
 Add the route that creates links to `FilesController`, with `LinkBody` from step 6 validating
 `expiresIn`:
@@ -1164,64 +1132,68 @@ import { FileParams, LinkBody, UploadFiles } from './dto/file.dto';
   }
 ```
 
-Links are opened by people without a token, so their controller is `@Public()`:
-
-```ts title="src/files/links.controller.ts"
-import { Controller, Get, inject, type Ctx } from 'bunavel';
-import { Public } from 'bunavel/auth';
-import { LinkParams } from './dto/file.dto';
-import { FilesService } from './files.service';
-import { downloadResponse } from './utils/download-response.util';
-
-/**
- * Download links: no account needed, the signed token in the URL is the permission. Anyone can
- * call this route, so it has a tighter rate limit of its own.
- */
-@Controller('/links')
-@Public()
-export class LinksController {
-  private readonly files = inject(FilesService);
-
-  @Get('/:token', { params: LinkParams })
-  open(ctx: Ctx<'/:token', { params: typeof LinkParams }>) {
-    const file = this.files.resolveLink(ctx.params.token);
-
-    return downloadResponse(file, this.files.open(file));
-  }
-}
-```
-
-```ts title="src/files/files.module.ts"
-import { LinksController } from './links.controller';
-
-@Module({
-  imports: [AuthModule, DatabaseModule],
-  controllers: [FilesController, LinksController],
-  providers: [FilesRepository, FilesService],
-})
-export class FilesModule {}
-```
-
-Create a link that lasts five seconds, open it, wait, and open it again:
+There is no route to write for opening a link. Create one that lasts five seconds, open it, wait,
+and open it again:
 
 ```sh
 curl -X POST localhost:3000/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5/links \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' -d '{"expiresIn":5}'
-curl "http://localhost:3000/links/eyJ0eXAiOiJsaW5rIiwiZmlsZSI6IjAxYTI3NTBkLTBlMjItNzM3NS1iODA1LTBhNmZkMDZmNWZkNSIsImV4cCI6MTc5NzI2MDEyNH0.kbiIxr88fXkYbuTQoOn7motpRxoiO5cahSdnD4-jd3E"
-sleep 5
-curl "http://localhost:3000/links/eyJ0eXAiOiJsaW5rIiwiZmlsZSI6IjAxYTI3NTBkLTBlMjItNzM3NS1iODA1LTBhNmZkMDZmNWZkNSIsImV4cCI6MTc5NzI2MDEyNH0.kbiIxr88fXkYbuTQoOn7motpRxoiO5cahSdnD4-jd3E"
 ```
 
 ```text
-{"url":"http://localhost:3000/links/eyJ0eXAiOiJsaW5rIiwiZmlsZSI6IjAxYTI3NTBkLTBlMjItNzM3NS1iODA1LTBhNmZkMDZmNWZkNSIsImV4cCI6MTc5NzI2MDEyNH0.kbiIxr88fXkYbuTQoOn7motpRxoiO5cahSdnD4-jd3E","expiresAt":"2026-12-14T14:55:24.000Z"}
-Hello from bunavel
-{"statusCode":410,"message":"This link has expired"}
+{"url":"http://localhost:3000/links/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5?expires=1797260124&disposition=attachment%3B+filename%3D%22hello.txt%22%3B+filename*%3DUTF-8%27%27hello.txt&signature=2350cd6104eb2af7a291a54276594af2afdf1b3bacbced04d1c8f095d5dd2370","expiresAt":"2026-12-14T14:55:24.000Z"}
 ```
 
-The link is served by the app, with the same `attachment` and `nosniff` headers as a normal
-download, on both disks. On an S3 disk you could hand out the bucket's own presigned URL instead
-(`storage.presign(key, { expiresIn })`, see [File storage](/docs/application/file-storage)), which
-keeps the bytes off your server but serves them with the bucket's headers.
+```sh
+LINK='http://localhost:3000/links/files/01a2750d-0e22-7375-b805-0a6fd06f5fd5?expires=1797260124&disposition=attachment%3B+filename%3D%22hello.txt%22%3B+filename*%3DUTF-8%27%27hello.txt&signature=2350cd6104eb2af7a291a54276594af2afdf1b3bacbced04d1c8f095d5dd2370'
+curl -i "$LINK"
+sleep 5
+curl -i "$LINK"
+```
+
+```text
+HTTP/1.1 200 OK
+Cache-Control: private, max-age=0
+Content-Type: text/plain;charset=utf-8
+ETag: "f7fc25caec9f8b995f5680419a8f743d"
+Last-Modified: Mon, 14 Dec 2026 14:55:19 GMT
+X-Content-Type-Options: nosniff
+Content-Disposition: attachment; filename="hello.txt"; filename*=UTF-8''hello.txt
+Accept-Ranges: bytes
+content-length: 19
+
+Hello from bunavel
+
+HTTP/1.1 403 Forbidden
+Content-Type: text/plain;charset=utf-8
+
+Forbidden: the URL has expired
+```
+
+On the local disk, the link is answered by `StorageModule`'s route:
+
+- The response has the type recorded at upload, `nosniff` and the signed `attachment`, so an
+  uploaded HTML file is saved, never run as a page of the site.
+- It carries an ETag and answers `Range` requests with 206, so a large download can resume.
+- A link answers 403 once it has expired, or if any part of it is changed: the key, the expiry or
+  the disposition. Once the file is deleted, it answers 404.
+- The route is mounted, not a controller, so the global guards don't run on it: no bearer token is
+  needed, which is the point of a link.
+
+The URL shows the file's storage key, `files/<id>`. That is one more reason the key holds only an
+id the server made up: nothing in it says who owns the file or what the client called it, and the
+key alone opens nothing.
+
+The route's path comes from `PUBLIC_URL`: with `https://example.com/app`, links point at
+`https://example.com/app/links/...` and `StorageModule` serves them on `/app/links`. `loadConfig`
+drops a trailing slash, which would otherwise make the path `//links`.
+
+With the S3 driver, `presign()` returns the bucket's own presigned URL, with the same
+`attachment` disposition, and the bucket serves the bytes, so they never pass through your server.
+The URL points at `S3_ENDPOINT` (or AWS's own host), not at `PUBLIC_URL`, so whoever opens a link
+must be able to reach that endpoint: a MinIO on `localhost` works for you, not for the people you
+share files with. Those links are signed with the bucket's keys: rotating `APP_SECRET` doesn't
+revoke them, but they expire within the seven days `LinkBody` allows, as S3 requires anyway.
 
 ## 8. Quotas
 
@@ -1257,13 +1229,7 @@ and inserts the new record only if it fits, in **one transaction**:
 In the service, add `usage()` and reserve the file instead of inserting it:
 
 ```ts title="src/files/files.service.ts"
-import {
-  HttpException,
-  Injectable,
-  NotFoundException,
-  PayloadTooLargeException,
-  inject,
-} from 'bunavel';
+import { Injectable, NotFoundException, PayloadTooLargeException, inject } from 'bunavel';
 import type { FileRecord, StoredFile, Usage } from './interfaces/stored-file.interface';
 
   usage(ownerId: string): Usage {
@@ -1399,9 +1365,9 @@ import { StaleUploadsSweeper } from './stale-uploads.sweeper';
 
 ## 9. Rate limits
 
-`GET /links/:token` is open to anyone, and every route answers 401 to a wrong token, so both are
-places to guess at. A rate limit makes guessing slow. Add `ThrottlerModule` to the root module and
-put `ThrottlerGuard` before `AuthGuard`, so even requests without a valid token are counted:
+Every route answers 401 to a wrong token, so every route is a place to guess at. A rate limit
+makes guessing slow. Add `ThrottlerModule` to the root module and put `ThrottlerGuard` before
+`AuthGuard`, so even requests without a valid token are counted:
 
 ```ts title="src/app.module.ts"
 import { ThrottlerGuard, ThrottlerModule, minutes } from 'bunavel/throttler';
@@ -1415,30 +1381,20 @@ import { ThrottlerGuard, ThrottlerModule, minutes } from 'bunavel/throttler';
 
 /** App-wide setup shared by main.ts and the tests. */
 export function configureApp(app: Application): Application {
-  // Rate limits first, so guessing tokens or links is slowed down too. Then every route needs a
-  // valid bearer token unless it is @Public().
+  // Rate limits first, so guessing tokens is slowed down too. Then every route needs a valid
+  // bearer token unless it is @Public().
   app.useGlobalGuards(ThrottlerGuard, AuthGuard);
 
   return app;
 }
 ```
 
-Give the public link route a tighter limit of its own with `@Throttle()`:
-
-```ts title="src/files/links.controller.ts"
-import { Throttle } from 'bunavel/throttler';
-
-@Controller('/links')
-@Public()
-@Throttle({ default: { limit: 30 } })
-export class LinksController {
-```
-
-The 31st request within a minute is refused, with a `Retry-After` header:
+With the default `RATE_LIMIT` of 120, the 121st request to a route within a minute is refused,
+with a `Retry-After` header:
 
 ```sh
-for i in $(seq 1 31); do curl -s -o /dev/null localhost:3000/links/guess.guess; done
-curl -i localhost:3000/links/guess.guess
+for i in $(seq 1 120); do curl -s -o /dev/null localhost:3000/files; done
+curl -i localhost:3000/files
 ```
 
 ```text
@@ -1453,6 +1409,13 @@ address is read from `X-Forwarded-For`, counted from the right, so entries a cli
 ignored. Leave it at 0 when clients reach the app directly: otherwise anyone could pick their own
 address. The counters live in memory, per instance; with several instances, see
 [Rate limiting](/docs/security/rate-limiting) for the Redis store.
+
+The download links from step 7 aren't counted: `StorageModule` serves them from a mount, and guards
+don't run on mounts. There is nothing to guess there either. A link carries an HMAC-SHA256
+signature of its key and expiry, and any change to it answers 403. Someone holding a valid link
+can still download the file over and over until it expires. If that bandwidth matters, limit
+`/links` at your proxy or CDN, or serve the links from a throttled route of your own that calls
+`disk.serve(req)` (see [Signed URLs](/docs/application/file-storage#signed-urls)).
 
 ## 10. Store files in S3
 
@@ -1483,7 +1446,7 @@ curl localhost:3000/files/01a2750d-5484-7624-ac7d-2ba66d3a7d0e -H "authorization
 Hello from S3
 ```
 
-The object is in the bucket under `example_file_uploads/users/ada/01a2750d-5484-7624-ac7d-2ba66d3a7d0e`.
+The object is in the bucket under `example_file_uploads/files/01a2750d-5484-7624-ac7d-2ba66d3a7d0e`.
 For AWS S3, leave `S3_ENDPOINT` unset and set `S3_REGION`; for R2, use your account's endpoint.
 
 ## 11. Test it
@@ -1563,27 +1526,26 @@ test('parallel uploads through two instances never add up to more than the quota
 The other test files cover the rest, each in
 [`tutorials/file-uploads/test`](https://github.com/bunavel/bunavel/tree/main/tutorials/file-uploads/test):
 
-| File                          | What it proves                                                               |
-| ----------------------------- | ---------------------------------------------------------------------------- |
-| `files.e2e.test.ts`           | 401 without a valid token; another user can't list, read, link or delete.    |
-| `quota.e2e.test.ts`           | 413 over the quota, space freed by deletes, quotas per user, racing uploads. |
-| `upload-failures.e2e.test.ts` | The 5 MB cap; a failed write frees its quota; the startup sweep.             |
-| `links.e2e.test.ts`           | Links download, expire (410), refuse tampering (403), die with the file.     |
-| `rate-limit.e2e.test.ts`      | `RATE_LIMIT`, `TRUST_PROXY` and the tighter link limit.                      |
-| `config.test.ts`              | Production refuses to start without secrets; the example secret is refused.  |
-| `local-disk.test.ts`          | Keys with `..` can't leave the disk's root.                                  |
-| `file-names.test.ts`          | Hidden characters, emoji at the cut, and quotes in `content-disposition`.    |
-| `files.s3.e2e.test.ts`        | The same flow on a real bucket, under a random prefix it cleans up.          |
+| File                          | What it proves                                                                                                             |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `files.e2e.test.ts`           | 401 without a valid token; another user can't list, read, link or delete.                                                  |
+| `quota.e2e.test.ts`           | 413 over the quota, space freed by deletes, quotas per user, racing uploads.                                               |
+| `upload-failures.e2e.test.ts` | The 5 MB cap; a failed write frees its quota; the startup sweep.                                                           |
+| `links.e2e.test.ts`           | Links download, resume (206), expire and refuse tampering or the raw secret (403), die with the file; a `PUBLIC_URL` path. |
+| `rate-limit.e2e.test.ts`      | `RATE_LIMIT` and `TRUST_PROXY`.                                                                                            |
+| `config.test.ts`              | Production refuses to start without secrets; the example secret is refused; `PUBLIC_URL` loses its trailing slash.         |
+| `file-names.test.ts`          | Hidden characters, emoji at the cut, and quotes in `content-disposition`.                                                  |
+| `files.s3.e2e.test.ts`        | The same flow on a real bucket, links from the bucket, under a random prefix it cleans up.                                 |
 
 ```sh
 bun test
 ```
 
 ```text
- 35 pass
- 3 skip
+ 34 pass
+ 1 skip
  0 fail
-Ran 38 tests across 9 files.
+Ran 35 tests across 8 files.
 ```
 
 The S3 suite skips without `TEST_S3_ENDPOINT`. Point it at MinIO to run it too:
@@ -1594,9 +1556,9 @@ TEST_S3_ACCESS_KEY_ID=minioadmin TEST_S3_SECRET_ACCESS_KEY=minioadmin bun test
 ```
 
 ```text
- 36 pass
+ 35 pass
  0 fail
-Ran 36 tests across 9 files.
+Ran 35 tests across 8 files.
 ```
 
 [Testing](/docs/fundamentals/testing) covers `request()` and the testing module in depth.

@@ -5,7 +5,7 @@ import type { Application } from 'bunavel';
 import { request } from 'bunavel/testing';
 import { Tokens } from '../src/auth/tokens.service';
 import type { StoredFile } from '../src/files/interfaces/stored-file.interface';
-import { SECRET, bearer, createTestApp, upload } from './helpers';
+import { bearer, createTestApp, upload } from './helpers';
 
 let app: Application;
 let root: string;
@@ -49,12 +49,6 @@ describe('authentication', () => {
   test('GET /me answers with the user the token names', async () => {
     await request(app).get('/me').set('authorization', ada).expect(200, { id: 'ada' });
   });
-
-  test('a download link token is not a bearer token', async () => {
-    const link = new Tokens(SECRET).sign({ typ: 'link', file: 'x', exp: 9_999_999_999 });
-
-    await request(app).get('/files').set('authorization', `Bearer ${link}`).expect(401);
-  });
 });
 
 describe('files', () => {
@@ -62,8 +56,8 @@ describe('files', () => {
     const file = await uploadAs(ada, 'notes.txt', 'purr');
 
     expect(file).toMatchObject({ name: 'notes.txt', size: 4, type: 'text/plain;charset=utf-8' });
-    // Stored under a key the server picked: users/<owner>/<id>.
-    expect(await Bun.file(join(root, 'users/ada', file.id)).text()).toBe('purr');
+    // Stored under a key the server picked: files/<id>.
+    expect(await Bun.file(join(root, 'files', file.id)).text()).toBe('purr');
 
     const list = await request(app).get('/files').set('authorization', ada).expect(200).json();
 
@@ -84,7 +78,7 @@ describe('files', () => {
     const file = await uploadAs(ada, '../../Résumé.html', '<script>alert(1)</script>');
 
     expect(file.name).toBe('Résumé.html');
-    expect(await readdir(join(root, 'users/ada'))).toContain(file.id);
+    expect(await readdir(join(root, 'files'))).toContain(file.id);
     await request(app)
       .get(`/files/${file.id}`)
       .set('authorization', ada)
@@ -121,7 +115,7 @@ describe('files', () => {
 
     await request(app).delete(`/files/${file.id}`).set('authorization', ada).expect(204);
     await request(app).get(`/files/${file.id}`).set('authorization', ada).expect(404);
-    expect(await Bun.file(join(root, 'users/ada', file.id)).exists()).toBe(false);
+    expect(await Bun.file(join(root, 'files', file.id)).exists()).toBe(false);
   });
 
   test('an id that is not a UUID is refused before any lookup', async () => {

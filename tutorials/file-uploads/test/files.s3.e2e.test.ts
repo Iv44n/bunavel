@@ -51,7 +51,7 @@ describe.skipIf(!ENDPOINT)('files on S3 (needs TEST_S3_ENDPOINT)', () => {
       .expect(201)
       .json<{ id: string }>();
     const disk = app.get(Storage).disk('files');
-    const key = `${PREFIX}users/ada/${file.id}`;
+    const key = `${PREFIX}files/${file.id}`;
 
     expect(await disk.text(key)).toBe('cat,age\nTom,3\n');
     await request(app)
@@ -68,7 +68,12 @@ describe.skipIf(!ENDPOINT)('files on S3 (needs TEST_S3_ENDPOINT)', () => {
       .expect(201)
       .json<{ url: string }>();
 
-    await request(app).get(new URL(url).pathname).expect(200, 'cat,age\nTom,3\n');
+    // A presigned URL of the bucket's: the bytes come from S3, not through the app.
+    const res = await fetch(url);
+
+    expect(url.startsWith(ENDPOINT!)).toBe(true);
+    expect(res.headers.get('content-disposition')).toStartWith('attachment; filename="report.csv"');
+    expect(await res.text()).toBe('cat,age\nTom,3\n');
     await request(app).delete(`/files/${file.id}`).set('authorization', ada).expect(204);
     expect(await disk.exists(key)).toBe(false);
   });

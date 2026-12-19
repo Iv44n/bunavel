@@ -6,7 +6,7 @@ import { USER_ID } from './auth.constants';
 import { MeController } from './me.controller';
 import { Tokens } from './tokens.service';
 
-/** The user behind `Authorization: Bearer <token>`, or null. Link tokens are not accepted here. */
+/** The user behind `Authorization: Bearer <token>`, or null. Only `typ: 'user'` tokens are accepted. */
 export function userFromToken(tokens: Tokens, ctx: RequestContext) {
   const [scheme, token] = (ctx.headers.get('authorization') ?? '').split(' ');
 
