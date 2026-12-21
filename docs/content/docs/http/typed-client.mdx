@@ -1,0 +1,276 @@
+---
+title: Typed client
+description: Call your own routes from TypeScript with types taken from the controllers. bunavel routes writes a small route map; bunavel/client reads params, query, body and results from it.
+---
+
+`bunavel/client` is a small `fetch` client for your own app. Its types come from the controllers
+themselves. Each call is checked against a route's path, method, params, query and body, and the
+result is typed from what the handler returns. There is no SDK to generate: the only generated file
+is a map from each `'METHOD /path'` to its controller method.
+
+It suits a frontend, a test suite or another service in the same repository, anything that can
+import the server's types. For clients in other languages or other repositories, serve an
+[OpenAPI document](/docs/openapi/introduction) instead.
+
+<Callout title="Hint">
+  The map imports the controllers' types, and bunavel ships TypeScript source, so the project that
+  imports the map typechecks part of the server. Its `tsconfig.json` needs what the server's has:
+  `"types": ["bun"]` and `"esnext.decorators"` in `lib`. A frontend can keep `"DOM"` alongside them.
+</Callout>
+
+## Writing the route map
+
+```sh
+bunavel routes
+```
+
+`bunavel routes` boots the app without a server, the way [`bunavel repl`](/docs/cli/usage#repl)
+does, and writes `src/api.routes.ts`:
+
+```ts title="src/api.routes.ts"
+// Written by `bunavel routes`: the typed client map (bunavel/client). Do not edit.
+import type { Route } from 'bunavel/client';
+import type { UsersController } from './users/users.controller';
+
+export type ApiRoutes = {
+  'GET /users': Route<UsersController, 'list'>;
+  'GET /users/:id': Route<UsersController, 'findOne'>;
+  'POST /users': Route<UsersController, 'create'>;
+};
+```
+
+The map points at the controllers and holds no types of its own. Changing a handler's schemas or
+its return type reaches the client straight away. Rerun `bunavel routes` only when you add, remove
+or rename a route. Commit the file, and add `bunavel routes --check` to CI: it exits 1 when the map
+is out of date. The check ignores formatting and line endings, so a formatter can rewrite the file.
+
+## Calling routes
+
+```ts title="web/src/api.ts"
+import { createClient } from 'bunavel/client';
+import type { ApiRoutes } from '../../server/src/api.routes';
+
+export const api = createClient<ApiRoutes>('http://localhost:3000');
+```
+
+Each method takes the route's path as written on the controller, then its options:
+
+```ts
+const user = await api.get('/users/:id', { params: { id: 7 } });
+const page = await api.get('/users', { query: { role: 'admin' } });
+const created = await api.post('/users', {
+  body: { email, name, password, confirmPassword, birthday },
+});
+await api.delete('/users/:id', { params: { id: 7 } });
+```
+
+Given this controller:
+
+```ts title="src/users/users.controller.ts"
+@Controller('users')
+export class UsersController {
+  @Post('/', { body: CreateUser })
+  create(ctx: Ctx<'/', { body: typeof CreateUser }>) {
+    return this.users.create(ctx.body); // Promise<User>
+  }
+
+  @Get('/:id', { params: UserParams })
+  findOne(ctx: Ctx<'/:id', { params: typeof UserParams }>) {
+    return this.users.find(ctx.params.id);
+  }
+}
+```
+
+- **The body is the schema's input**, the data that goes over the wire. If `CreateUser` takes a
+  `confirmPassword` and drops it, or turns a date string into a `Date`, the client sends
+  `confirmPassword` and a string.
+- **Params and query** come from their schemas. Coercing schemas such as `z.coerce.number()` take a
+  number or a string. A route with no params schema takes its params from the path, so
+  `'/echo/:word'` needs `{ word }`. Options that are all optional, like a query with defaults, can be
+  left out.
+- **Headers** are checked against a headers schema the handler's `Ctx` names
+  (`Ctx<'/', { headers: typeof TenantHeaders }>`), which must be the route's own. They stay
+  optional on each call, since headers set on the client count too; the server still validates
+  what arrives. Write them in lowercase, as the schema does: other names, and a `Headers` object,
+  pass through unchecked.
+- **The result is what the handler returns, as JSON.** A `Date` becomes a `string`, functions drop
+  out, and a key whose value may be `undefined` is optional. A handler that returns nothing, `null`
+  or `undefined` sends an empty answer, so its result is `undefined`. An empty string arrives as
+  `''`: bunavel sends it as an empty `text/plain` body. A handler that returns a
+  `Response` or a stream gives `unknown`.
+- **A response schema** shapes the result when the handler's `Ctx` names it:
+  `Ctx<'/', { response: typeof PublicUser }>`. It must be the route's own schema; naming another
+  one doesn't compile. The client then uses the schema's output, which is what gets sent. Without it, the result is typed from the return value, including any fields the
+  schema strips. Interceptors that change the result aren't visible to the types either.
+- **Mistakes don't compile:** an unknown path, the wrong method, missing params, a missing body
+  field or a value outside an enum.
+
+A route that declares `files` takes a `FormData` body. A `GET` takes no body. `@Sse()` routes are
+left out of the map: read them with `EventSource`. A `private` handler is listed, but TypeScript
+can't read its types from outside the class, so its call is untyped.
+
+## Errors
+
+A 2xx answer resolves with the parsed body: JSON when the content type says so, otherwise text,
+and `undefined` when the body is empty. Any other status rejects with `ClientError`, which carries
+the `status`, the parsed `body` and the `response`:
+
+```ts
+import { ClientError } from 'bunavel/client';
+
+try {
+  await api.post('/users', { body: newUser });
+} catch (error) {
+  if (!(error instanceof ClientError)) throw error;
+
+  error.status; // 400
+  error.body; // { statusCode: 400, message: 'Validation failed', issues: [...] }
+  error.issues; // [{ in: 'body', path: 'email', message: 'Invalid email address' }]
+}
+```
+
+`body` is typed as `ErrorBody`, the JSON bunavel sends for an `HttpException`: `statusCode`,
+`message`, any fields the exception was given, and `issues` when a request schema refused the
+request. Every built-in error has `statusCode` and `message`, but an exception built with its own
+body, an exception filter or a handler's own error `Response` can send other fields or another
+shape, so those fields are optional. `body` can also be text or `undefined`, when something
+between the client and the app answered, such as a proxy's error page. `issues` is there only for
+a failed validation.
+
+### Without exceptions
+
+Every method is also on `api.safe`, which resolves instead of rejecting on a non-2xx answer:
+
+```ts
+const result = await api.safe.get('/users/:id', { params: { id } });
+
+if (result.ok) {
+  result.data; // the user
+} else if (result.status === 404) {
+  return null;
+} else {
+  console.error(result.error); // ErrorBody | string | undefined
+}
+```
+
+A network failure, an aborted call or a missing path param still rejects, as it does for the plain
+methods.
+
+### Declaring error bodies
+
+A route's [response schema](/docs/overview/serialization) can map statuses to schemas. List error statuses
+there too, and name the map in the handler's `Ctx`: a `safe` call then narrows `error` by status.
+
+```ts title="src/items/items.controller.ts"
+const ItemResponses = {
+  200: Item,
+  404: z.object({ statusCode: z.literal(404), message: z.string(), id: z.string() }),
+};
+
+@Get('/:id', { response: ItemResponses })
+find(ctx: Ctx<'/:id', { response: typeof ItemResponses }>) {
+  const item = this.items.find(ctx.params.id);
+
+  if (!item) throw new NotFoundException({ message: 'No such item', id: ctx.params.id });
+
+  return item;
+}
+```
+
+```ts
+const result = await api.safe.get('/items/:id', { params: { id } });
+
+if (!result.ok && result.status === 404) {
+  result.error.id; // string: the 404 schema's output
+}
+```
+
+Every other status keeps the plain `ErrorBody | string | undefined`. The map documents the error,
+and the client trusts it: bunavel sends a thrown exception as it is, without running it through the
+schema. Keep the two in step, and remember that the same status can come from elsewhere, such as a
+guard's bare `NotFoundException()`, a validation 400 with `issues`, or a proxy's error page. The
+same map also documents those statuses in the [OpenAPI document](/docs/openapi/introduction).
+`ClientError` from the plain methods isn't narrowed this way; use `safe` for typed errors.
+
+## Options
+
+```ts
+const api = createClient<ApiRoutes>('https://api.example.com/api', {
+  headers: { authorization: `Bearer ${token}` },
+});
+
+await api.get('/users', { headers: { 'x-request-id': id }, signal: AbortSignal.timeout(5000) });
+```
+
+| Option    | Description                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------------- |
+| `headers` | Sent with every request. A call's own `headers` win.                                            |
+| `fetch`   | Sends each request. Defaults to the global `fetch`. `(req) => app.handle(req)` runs in process. |
+
+Every call also takes `headers` and an abort `signal`. In a browser the base URL can be relative,
+such as `'/api'`: it resolves against the page's origin. Elsewhere it must be absolute. A query in
+the base URL is kept, and each call's query is added to it.
+
+Bodies are sent as JSON, except `FormData`, `URLSearchParams`, `Blob`, buffers and streams, which
+go as they are. A client-wide `content-type` doesn't apply to those: a `Blob` is sent with its own
+type, unless the call sets one. A string goes as it is when the `content-type` isn't JSON.
+
+### Global prefix and versioning
+
+`bunavel routes` reads the routes as the modules declare them, before `main.ts` runs. A global
+prefix set there with `app.setGlobalPrefix('api')` isn't part of the map, so put it in the base URL:
+`createClient<ApiRoutes>('https://example.com/api')`. The client keeps the base URL's path.
+
+An app with [versioning](/docs/http/versioning) has to be set up before its routes can be read, so
+`bunavel routes` stops and says so. Write the map from a script instead, as below, with the same
+`enableVersioning()` call. URI versioning puts the version in the path (`'GET /v1/cats'`). With
+header or media-type versioning, several versions share one method and path. The map keeps the
+first and lists the others as skipped, because a call can't choose between them.
+
+When the map has to match an app that is set up in code, write it from a script with
+`writeRouteTypes()` from `bunavel/client/generate`:
+
+```ts title="scripts/routes.ts"
+import { Bunavel } from 'bunavel';
+import { writeRouteTypes } from 'bunavel/client/generate';
+import { AppModule } from '../src/app.module';
+
+const app = await Bunavel.create(AppModule);
+
+app.setGlobalPrefix('api');
+app.enableVersioning({ type: 'uri' });
+await writeRouteTypes(app, { outFile: 'src/api.routes.ts' });
+await app.close();
+```
+
+`routeTypes()` takes the same options and returns the map and whether it changed, without writing
+anything.
+
+## Testing
+
+Pass `app.handle` as `fetch` to call an app in process. No port is opened:
+
+```ts title="test/users.test.ts"
+import { Bunavel } from 'bunavel';
+import { createClient } from 'bunavel/client';
+import type { ApiRoutes } from '../src/api.routes';
+import { AppModule } from '../src/app.module';
+
+const app = await Bunavel.create(AppModule);
+const api = createClient<ApiRoutes>('http://test', { fetch: (req) => app.handle(req) });
+
+test('creates a user', async () => {
+  expect((await api.post('/users', { body: newUser })).email).toBe(newUser.email);
+});
+```
+
+## How the map finds controllers
+
+`bunavel routes` looks for each controller under the folder of the module file (pass `--out` to
+write the map elsewhere). It imports the files whose code declares a class with a controller's name
+(read as Bun's transpiler leaves it, so commented-out code never counts),
+leaving out test files, `__tests__` folders and `node_modules`. It then matches the classes by
+identity, not by name, so two controllers with the same class name are imported under different
+names, and a default export works too. A controller that no file under that folder exports is
+skipped, and the command says which one. So is a file that throws when imported. Export the
+controller, or call `writeRouteTypes()` with a wider `srcDir`.

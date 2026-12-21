@@ -18,6 +18,12 @@ export const COMMAND_HEADERS = {
     summary: 'Generate files from a schematic and register them in the nearest module',
     group: 'create',
   },
+  routes: {
+    name: 'routes',
+    aliases: [],
+    summary: "Write the route map a typed client (bunavel/client) reads from the app's controllers",
+    group: 'create',
+  },
   start: {
     name: 'start',
     aliases: [],
@@ -74,6 +80,7 @@ export type CommandName = keyof typeof COMMAND_HEADERS;
 const LOADERS: Record<CommandName, () => Promise<Command>> = {
   new: () => import('./new.command').then((m) => m.newCommand),
   generate: () => import('./generate.command').then((m) => m.generateCommand),
+  routes: () => import('./routes.command').then((m) => m.routesCommand),
   start: () => import('./start.command').then((m) => m.startCommand),
   build: () => import('./build.command').then((m) => m.buildCommand),
   repl: () => import('./repl.command').then((m) => m.replCommand),

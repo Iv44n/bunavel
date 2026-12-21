@@ -53,6 +53,8 @@
     "./resilience": "./src/resilience.ts",
     "./http-client": "./src/http-client.ts",
     "./http-client/testing": "./src/http-client-testing.ts",
+    "./client": "./src/client.ts",
+    "./client/generate": "./src/client-generate.ts",
     "./locks": "./src/locks.ts",
     "./locks/testing": "./src/locks-testing.ts",
     "./health": "./src/health.ts",
@@ -91,6 +93,7 @@
   "dependencies": {
     "@bunavel/auth": "workspace:*",
     "@bunavel/cli": "workspace:*",
+    "@bunavel/client": "workspace:*",
     "@bunavel/config": "workspace:*",
     "@bunavel/core": "workspace:*",
     "@bunavel/cqrs": "workspace:*",

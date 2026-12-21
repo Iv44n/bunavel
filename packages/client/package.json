@@ -1,0 +1,45 @@
+{
+  "name": "@bunavel/client",
+  "version": "0.2.0",
+  "private": true,
+  "description": "A typed fetch client for a bunavel app's own routes: paths, params, query, body and results inferred from the controllers.",
+  "keywords": [
+    "bun",
+    "bunavel",
+    "client",
+    "end-to-end",
+    "type-safe",
+    "fetch"
+  ],
+  "homepage": "https://github.com/faithfulojebiyi/bunavel#readme",
+  "bugs": {
+    "url": "https://github.com/faithfulojebiyi/bunavel/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/faithfulojebiyi/bunavel.git",
+    "directory": "packages/client"
+  },
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./generate": "./src/generate.ts"
+  },
+  "engines": {
+    "bun": ">=1.5.0"
+  },
+  "devDependencies": {
+    "@bunavel/core": "workspace:*",
+    "@bunavel/http": "workspace:*"
+  },
+  "peerDependencies": {
+    "@bunavel/core": "workspace:^",
+    "@bunavel/http": "workspace:^"
+  }
+}

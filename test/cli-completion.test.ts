@@ -53,6 +53,7 @@ describe('__complete', () => {
     expect(r.values).toEqual([
       'new',
       'generate',
+      'routes',
       'start',
       'build',
       'repl',

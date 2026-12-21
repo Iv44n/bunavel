@@ -235,6 +235,30 @@ a new project already lists it. [REPL](/docs/recipes/repl) covers the helpers an
 | `--env-file <file>` |       | Load this env file instead of `.env`. Repeatable.                         |
 | `--config <file>`   | `-c`  | Config file.                                                              |
 
+## routes
+
+`bunavel routes` boots the app without a server and writes the route map that the
+[typed client](/docs/http/typed-client) (`bunavel/client`) types its calls with. The map ties each
+`'METHOD /path'` to its controller method, so it only needs rewriting when routes are added, removed
+or renamed.
+
+```sh
+bunavel routes                              # src/api.routes.ts, from src/app.module.ts
+bunavel routes --check                      # exit 1 when the map is out of date (CI)
+bunavel routes -o ../web/src/api.routes.ts  # write it somewhere else
+```
+
+With no file it reads `app.module.ts` in the folder of the app's entry file. A file you name must
+export the root module, as for `repl`. Env files load as they do for `start`.
+
+| Flag                | Short | Description                                                               |
+| ------------------- | ----- | ------------------------------------------------------------------------- |
+| `--out <file>`      | `-o`  | The map to write. Default: `api.routes.ts` next to the module file.       |
+| `--check`           |       | Write nothing. Exit 1 when the map is out of date.                        |
+| `--project <name>`  | `-p`  | App to read, in a monorepo. Default: `defaultProject`, else the only app. |
+| `--env-file <file>` |       | Load this env file instead of `.env`. Repeatable.                         |
+| `--config <file>`   | `-c`  | Config file.                                                              |
+
 ## info
 
 `bunavel info` (alias `i`) prints what a bug report needs: the OS, the Bun and CLI versions, the config

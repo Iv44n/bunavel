@@ -76,6 +76,7 @@
       "dependencies": {
         "@bunavel/auth": "workspace:*",
         "@bunavel/cli": "workspace:*",
+        "@bunavel/client": "workspace:*",
         "@bunavel/config": "workspace:*",
         "@bunavel/core": "workspace:*",
         "@bunavel/cqrs": "workspace:*",
@@ -116,18 +117,33 @@
       "name": "@bunavel/cli",
       "version": "0.2.0",
       "devDependencies": {
+        "@bunavel/client": "workspace:*",
         "@bunavel/core": "workspace:*",
         "@bunavel/http": "workspace:*",
         "@bunavel/outbox": "workspace:*",
       },
       "peerDependencies": {
+        "@bunavel/client": "workspace:^",
         "@bunavel/core": "workspace:^",
         "@bunavel/http": "workspace:^",
         "@bunavel/outbox": "workspace:^",
       },
       "optionalPeers": [
+        "@bunavel/client",
         "@bunavel/outbox",
       ],
+    },
+    "packages/client": {
+      "name": "@bunavel/client",
+      "version": "0.2.0",
+      "devDependencies": {
+        "@bunavel/core": "workspace:*",
+        "@bunavel/http": "workspace:*",
+      },
+      "peerDependencies": {
+        "@bunavel/core": "workspace:^",
+        "@bunavel/http": "workspace:^",
+      },
     },
     "packages/config": {
       "name": "@bunavel/config",
@@ -726,6 +742,8 @@
     "@bunavel/auth": ["@bunavel/auth@workspace:packages/auth"],
 
     "@bunavel/cli": ["@bunavel/cli@workspace:packages/cli"],
+
+    "@bunavel/client": ["@bunavel/client@workspace:packages/client"],
 
     "@bunavel/config": ["@bunavel/config@workspace:packages/config"],
 

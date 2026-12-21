@@ -10,6 +10,20 @@ minor release may include breaking changes.
 
 ### Added
 
+- **Typed client: `bunavel/client` and `bunavel routes`.** `createClient<ApiRoutes>(baseUrl)` calls
+  the app's own routes, as in `api.get('/users/:id', { params: { id } })`. Params, query and body
+  are typed from the route's schemas (their input, which is what goes over the wire), and results
+  from what the handler returns, as JSON. `bunavel routes` writes `ApiRoutes`, a map from each
+  `'METHOD /path'` to its controller method, so changing a handler needs no regeneration;
+  `--check` fails CI when the map is stale. Non-2xx answers reject with `ClientError`, whose
+  `body` is typed as bunavel's error JSON (`ErrorBody`, with `issues` from a failed validation);
+  `api.safe.get()` and the other `safe` calls resolve with `{ ok, data }` or
+  `{ ok: false, status, error }` instead. Headers are checked against a headers schema the
+  handler's `Ctx` names. Error statuses in a route's response schema map type the `safe` call's
+  `error` by status. Multipart
+  routes take `FormData`. `writeRouteTypes()` in `bunavel/client/generate` writes the map from a
+  script. `Ctx` gains a type-only `'~schemas'` field that carries the schemas it names; the route
+  decorators leave it out when they check a handler, so existing handlers compile as before.
 - **`CronExpression` in `bunavel/schedule`.** Named schedules for `@Cron()` and `addCron()`, such as
   `@Cron(CronExpression.EVERY_5_MINUTES)` or `CronExpression.MONDAY_TO_FRIDAY_AT_9AM`. Every value is
   a plain 5-field expression. There are no sub-minute entries, since Bun's cron has no seconds field;
@@ -97,6 +111,9 @@ minor release may include breaking changes.
 
 ### Changed
 
+- **An empty string result answers as `text/plain;charset=utf-8`.** Bun types a non-empty string
+  as it sends it but left an empty one untyped, so `''` looked like no body at all (what a handler
+  that returns nothing sends). A content type the handler set wins.
 - **Breaking: an `HttpException` from a gRPC handler answers with the matching status code**
   (google.rpc.Code's HTTP mapping) instead of `UNKNOWN`: 400 and 422 `INVALID_ARGUMENT`, 401
   `UNAUTHENTICATED`, 403 `PERMISSION_DENIED`, 404 `NOT_FOUND`, 408 and 504 `DEADLINE_EXCEEDED`, 409

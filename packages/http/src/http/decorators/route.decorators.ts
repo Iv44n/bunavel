@@ -1,7 +1,7 @@
-import { type CtxCheck, ownList, readMeta } from '@bunavel/core/internal';
+import { ownList, readMeta } from '@bunavel/core/internal';
 import type { Class } from '@bunavel/core';
 import { ROUTES } from '../http.constants';
-import type { Ctx } from '../interfaces/ctx.interface';
+import type { Ctx, RouteCtxCheck } from '../interfaces/ctx.interface';
 import type { HttpMethod } from '../interfaces/http-method.interface';
 import type { RouteSchemas } from '../interfaces/route-schemas.interface';
 import type { SseOptions } from '../sse/sse.interface';
@@ -22,7 +22,7 @@ function route(method: HttpMethod) {
     <This, C>(
       _value: (this: This, ctx: C) => unknown,
       ctx: ClassMethodDecoratorContext<This, (this: This, ctx: C) => unknown>,
-    ): CtxCheck<C, Ctx<P, S>> => {
+    ): RouteCtxCheck<C, Ctx<P, S>, S> => {
       ownList<RouteDef>(ctx.metadata, ROUTES).push({
         method,
         path: path ?? '',
@@ -30,7 +30,7 @@ function route(method: HttpMethod) {
         schemas,
       });
 
-      return undefined as CtxCheck<C, Ctx<P, S>>;
+      return undefined as RouteCtxCheck<C, Ctx<P, S>, S>;
     };
 }
 

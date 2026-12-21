@@ -6,6 +6,25 @@ export const NO_RESPONSE: unique symbol = Symbol.for('bunavel:no-response');
 
 // ------------------------------------------------------------------ response
 
+const TEXT = 'text/plain;charset=utf-8';
+/**
+ * An empty string answers as text/plain. Bun types a non-empty string body itself as it sends
+ * it, but leaves an empty one untyped, which reads like no body at all (a handler that returned
+ * nothing): the type tells a client the answer was ''.
+ */
+const EMPTY_TEXT: ResponseInit = { headers: { 'content-type': TEXT } };
+
+/** `''` with the handler's status and headers, typed text/plain unless it set a type. */
+function emptyText(status: number | undefined, set: Headers | undefined): Response {
+  if (set?.has('content-type')) return new Response('', { status, headers: set });
+
+  const headers = new Headers(set);
+
+  headers.set('content-type', TEXT);
+
+  return new Response('', { status, headers });
+}
+
 export function toResponse(value: unknown, ctx: Context): Response {
   if (value instanceof Response)
     return ctx._headers === undefined ? value : withHeaders(value, ctx);
@@ -14,7 +33,8 @@ export function toResponse(value: unknown, ctx: Context): Response {
 
   // Fast path: handler didn't touch status/headers.
   if (ctx._status === 0 && ctx._headers === undefined) {
-    if (typeof value === 'string') return new Response(value);
+    if (typeof value === 'string')
+      return value === '' ? new Response('', EMPTY_TEXT) : new Response(value);
 
     if (value === undefined || value === null) return new Response(null, { status: 204 });
 
@@ -34,7 +54,8 @@ export function toResponse(value: unknown, ctx: Context): Response {
 
   const init: ResponseInit = { status: ctx._status || undefined, headers: ctx._headers };
 
-  if (typeof value === 'string') return new Response(value, init);
+  if (typeof value === 'string')
+    return value === '' ? emptyText(init.status, ctx._headers) : new Response(value, init);
 
   if (value === undefined || value === null)
     return new Response(null, { ...init, status: ctx._status || 204 });

@@ -1,6 +1,6 @@
-import { type CtxCheck, ownList } from '@bunavel/core/internal';
+import { ownList } from '@bunavel/core/internal';
 import { ROUTES } from '../http.constants';
-import type { Ctx } from '../interfaces/ctx.interface';
+import type { Ctx, RouteCtxCheck } from '../interfaces/ctx.interface';
 import type { RouteSchemas } from '../interfaces/route-schemas.interface';
 import { checkSseOptions } from '../sse/sse';
 import type { SseOptions, SseSource } from '../sse/sse.interface';
@@ -27,7 +27,7 @@ export function Sse<const P extends string = '', const S extends RouteSchemas & 
       This,
       (this: This, ctx: C) => SseSource | Response | Promise<SseSource | Response>
     >,
-  ): CtxCheck<C, Ctx<P, SchemasOf<S>>> => {
+  ): RouteCtxCheck<C, Ctx<P, SchemasOf<S>>, SchemasOf<S>> => {
     const { keepAlive, retry, ...schemas } = options ?? {};
 
     checkSseOptions({ keepAlive, retry });
@@ -39,7 +39,7 @@ export function Sse<const P extends string = '', const S extends RouteSchemas & 
       sse: { keepAlive, retry },
     });
 
-    return undefined as CtxCheck<C, Ctx<P, SchemasOf<S>>>;
+    return undefined as RouteCtxCheck<C, Ctx<P, SchemasOf<S>>, SchemasOf<S>>;
   };
 }
 
