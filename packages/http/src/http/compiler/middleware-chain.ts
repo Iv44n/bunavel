@@ -21,19 +21,30 @@ export function composeMiddleware(
   handleError: (error: unknown, ctx: Context) => Response | Promise<Response>,
 ): Responder {
   const later = laterPasses(middleware);
+  let run = last;
 
-  const at = (i: number, ctx: Context): Response | Promise<Response> => {
-    if (i === middleware.length) return last(ctx);
+  // One function per layer, built once: a request allocates only each layer's next().
+  for (let i = middleware.length - 1; i >= 0; i--) {
+    run = layer(middleware[i]!, later?.[i], run, handleError);
+  }
 
-    const fn = middleware[i]!;
-    const passes = later?.[i];
+  return run;
+}
+
+function layer(
+  fn: MiddlewareFunction,
+  passes: HeaderPass[] | undefined,
+  inner: Responder,
+  handleError: (error: unknown, ctx: Context) => Response | Promise<Response>,
+): Responder {
+  const name = fn.name || '(anonymous)';
+
+  return (ctx) => {
     let called = false;
     let done = false;
     let nextResult: Response | Promise<Response> | undefined;
 
     const next = () => {
-      const name = fn.name || '(anonymous)';
-
       if (done) {
         // The caller is detached (a timer, a floating promise), so a throw would go uncaught:
         // report it and hand back a 500 instead. The handler doesn't run.
@@ -47,56 +58,70 @@ export function composeMiddleware(
 
       called = true;
 
-      return (nextResult = at(i + 1, ctx));
-    };
-
-    const settle = (value: unknown): Response | Promise<Response> => {
-      done = true;
-
-      if (value instanceof Response) return early(passes, called, ctx, value);
-
-      if (value === undefined) {
-        if (called) return nextResult!;
-
-        return early(
-          passes,
-          called,
-          ctx,
-          handleError(
-            new Error(
-              `Middleware ${fn.name || '(anonymous)'} neither returned a response nor called next()`,
-            ),
-            ctx,
-          ),
-        );
-      }
-
-      try {
-        return early(passes, called, ctx, toResponse(value, ctx));
-      } catch (error) {
-        return early(passes, called, ctx, handleError(error, ctx));
-      }
+      return (nextResult = inner(ctx));
     };
 
     try {
       const out = fn(ctx, next);
 
       // Any thenable, not just native promises, is awaited rather than serialized.
-      return isThenable(out)
-        ? Promise.resolve(out).then(settle, (error: unknown) => {
+      if (isThenable(out)) {
+        return Promise.resolve(out).then(
+          (value) => {
+            done = true;
+
+            return settle(value, called, nextResult, ctx, passes, name, handleError);
+          },
+          (error: unknown) => {
             done = true;
 
             return early(passes, called, ctx, handleError(error, ctx));
-          })
-        : settle(out);
+          },
+        );
+      }
+
+      done = true;
+
+      return settle(out, called, nextResult, ctx, passes, name, handleError);
     } catch (error) {
       done = true;
 
       return early(passes, called, ctx, handleError(error, ctx));
     }
   };
+}
 
-  return (ctx) => at(0, ctx);
+/** A middleware's return value, as the response its layer sends. */
+function settle(
+  value: unknown,
+  called: boolean,
+  nextResult: Response | Promise<Response> | undefined,
+  ctx: Context,
+  passes: HeaderPass[] | undefined,
+  name: string,
+  handleError: (error: unknown, ctx: Context) => Response | Promise<Response>,
+): Response | Promise<Response> {
+  if (value instanceof Response) return early(passes, called, ctx, value);
+
+  if (value === undefined) {
+    if (called) return nextResult!;
+
+    return early(
+      passes,
+      called,
+      ctx,
+      handleError(
+        new Error(`Middleware ${name} neither returned a response nor called next()`),
+        ctx,
+      ),
+    );
+  }
+
+  try {
+    return early(passes, called, ctx, toResponse(value, ctx));
+  } catch (error) {
+    return early(passes, called, ctx, handleError(error, ctx));
+  }
 }
 
 /** An early answer (next() never called) gets the skipped middleware's headers. */

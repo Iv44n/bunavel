@@ -13,6 +13,7 @@ minor release may include breaking changes.
 - Routes with `:params` check the request path faster once any middleware is limited to some paths.
   The check no longer reads the URL when the params Bun read are plain, and splits the route
   template once instead of on every request.
+- Middleware chains are built once per route, so a request allocates only each layer's `next()`.
 
 ## [0.2.1] - 2026-12-21
 
