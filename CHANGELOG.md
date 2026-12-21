@@ -8,6 +8,8 @@ minor release may include breaking changes.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-21
+
 ### Added
 
 - **Typed client: `bunavel/client` and `bunavel routes`.** `createClient<ApiRoutes>(baseUrl)` calls
@@ -114,7 +116,7 @@ minor release may include breaking changes.
 - **An empty string result answers as `text/plain;charset=utf-8`.** Bun types a non-empty string
   as it sends it but left an empty one untyped, so `''` looked like no body at all (what a handler
   that returns nothing sends). A content type the handler set wins.
-- **Breaking: an `HttpException` from a gRPC handler answers with the matching status code**
+- **An `HttpException` from a gRPC handler answers with the matching status code**
   (google.rpc.Code's HTTP mapping) instead of `UNKNOWN`: 400 and 422 `INVALID_ARGUMENT`, 401
   `UNAUTHENTICATED`, 403 `PERMISSION_DENIED`, 404 `NOT_FOUND`, 408 and 504 `DEADLINE_EXCEEDED`, 409
   `ALREADY_EXISTS`, 429 `RESOURCE_EXHAUSTED`, 499 `CANCELLED`, 500 `INTERNAL`, 501 `UNIMPLEMENTED`
@@ -399,6 +401,7 @@ The first release. One package, `bunavel`, with an import path per module (`buna
   run, such as `bunavel/mongoose needs mongoose: bun add mongoose`.
 - Documentation, tutorials and samples.
 
-[Unreleased]: https://github.com/faithfulojebiyi/bunavel/compare/v0.2.0...main
+[Unreleased]: https://github.com/faithfulojebiyi/bunavel/compare/v0.2.1...main
+[0.2.1]: https://github.com/faithfulojebiyi/bunavel/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/faithfulojebiyi/bunavel/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/faithfulojebiyi/bunavel/releases/tag/v0.1.0

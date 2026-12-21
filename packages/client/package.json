@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/client",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "A typed fetch client for a bunavel app's own routes: paths, params, query, body and results inferred from the controllers.",
   "keywords": [

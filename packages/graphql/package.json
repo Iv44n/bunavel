@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/graphql",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "GraphQL for bunavel: code-first and schema-first resolvers over graphql-js, served on Bun.serve routes, with guards, interceptors, filters, Standard Schema args and graphql-ws subscriptions on Bun's native WebSocket.",
   "keywords": [

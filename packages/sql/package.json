@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/sql",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "SqlModule on Bun's native SQL client.",
   "keywords": [

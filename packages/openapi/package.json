@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/openapi",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "OpenAPI 3.1 documents generated from bunavel routes and their Standard Schemas, with a docs UI.",
   "keywords": [

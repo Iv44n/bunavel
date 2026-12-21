@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/store-kit",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Internal toolkit shared by bunavel's SQL-backed stores on Bun.sql: dialect detection, identifier quoting and table naming, a versioned migration runner with a database-wide lock, readiness and transaction helpers.",
   "keywords": [

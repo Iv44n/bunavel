@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/workflows",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Durable workflows for bunavel that run inside the app, with state in its own database (Postgres, MySQL or SQLite on Bun.sql): journaled steps with retries and compensation, durable sleeps, signals, child workflows, schedules, concurrency and rate limits, and leased workers.",
   "keywords": [

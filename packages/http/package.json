@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/http",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Controllers, the Bun.serve route compiler, application lifecycle and WebSocket gateways.",
   "keywords": [

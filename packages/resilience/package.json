@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/resilience",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Resilience for bunavel: @Retry, @Timeout, @CircuitBreaker, @Bulkhead, @Fallback and presets on routes, gateways, queue processors and any provider method, plus programmatic policies.",
   "keywords": [

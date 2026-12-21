@@ -1,6 +1,6 @@
 {
   "name": "@bunavel/http-client",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Outbound HTTP for bunavel on the native fetch: HttpClientModule, named clients, timeouts, retries that honor Retry-After, interceptors, typed errors, response schemas and trace propagation.",
   "keywords": [
