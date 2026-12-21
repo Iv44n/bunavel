@@ -124,6 +124,27 @@ minor release may include breaking changes.
   `addInterval()` / `addTimeout()` throw. Use `@Cron()` for longer schedules and a delayed queue job
   for longer one-off delays.
 
+- **The SQL webhook store no longer mistakes a broken connection for an empty database.** Any
+  error reading the schema version (no permission, a lost connection) counted as version 0, so
+  the store went on to create tables. Only a missing versions table counts as version 0 now; any
+  other error fails `init()` (and `version()`) with a `WebhookSchemaError` naming the cause.
+
+- **The SQL webhook store retries only lost creation races while migrating.** Every failed DDL
+  statement was tried 5 times, so a permission or syntax error took longer to surface. Now only a
+  Postgres creation race between instances booting together is retried; any other error fails at
+  once as a `WebhookSchemaError`.
+
+- **The SQL session store's `init()` runs once.** Calls at the same time, or after it finished,
+  ran the table setup again. They now share one run, and a failed run is forgotten, so the next
+  call tries again (a database that was down at boot).
+
+- **The outbox works on SQLite older than 3.42.** Its clock used `unixepoch('subsec')`, which
+  older SQLite reads as NULL, so migrating failed and the relay never found a due message. That
+  can happen on macOS 13, where Bun uses the system SQLite. It now uses `julianday('now')`, like
+  the session and idempotency stores. That clock also lost a millisecond about half the time; it
+  now gives the exact millisecond. The version row in `bunavel outbox sql` output changes to
+  match. No table changes, so existing databases need nothing.
+
 ## [0.2.0] - 2026-12-19
 
 **bunavel 0.2.0 requires Bun 1.5.0 or later** and refuses to start on an older Bun. Run

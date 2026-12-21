@@ -90,7 +90,7 @@ export class SqlWorkflowStore {
     const n = tableNames(dialect, options.tablePrefix, options.schema);
 
     // A migration's row is recorded idempotently: re-applying a script doesn't fail on it.
-    return migrationRunner(dialect, n).script({ from: options.from ?? 0, conflict: 'any' });
+    return migrationRunner(dialect, n).script({ from: options.from ?? 0 });
   }
 
   /**

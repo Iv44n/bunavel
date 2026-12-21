@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { RedisClient, SQL } from 'bun';
 import { Bunavel, Controller, Get, Module, Post, type Ctx } from 'bunavel';
 import {
@@ -240,6 +240,46 @@ test('the SQL store prunes expired sessions, and names its DDL when migrate is o
   await sql.close();
   expect(sessionSchemaSql('mysql')).toContain('mediumtext');
   expect(sessionSchemaSql('postgres', { table: 'app.sessions' })).toContain('"app"."sessions"');
+});
+
+test('the SQL store sets up once for concurrent and repeated init(), and forgets a failed one', async () => {
+  const sql = new SQL(':memory:');
+  const unsafe = spyOn(sql, 'unsafe');
+  const creates = () =>
+    unsafe.mock.calls.filter(([text]) => String(text).startsWith('create ')).length;
+  const store = new SqlSessionStore(sql, { table: 'sess_once', pruneInterval: 0 });
+
+  await Promise.all([store.init(), store.init(), store.init()]);
+  const ddl = creates();
+
+  expect(ddl).toBe(sessionSchemaSql('sqlite').split(';\n').length);
+  await store.init();
+  expect(creates()).toBe(ddl);
+
+  // migrate off and no table: the failure isn't kept, so init() after the fix succeeds.
+  const table = 'sess_later';
+  const off = new SqlSessionStore(sql, { table, migrate: false, pruneInterval: 0 });
+
+  await expect(Promise.all([off.init(), off.init()])).rejects.toThrow('migrate is off');
+  await sql.unsafe(sessionSchemaSql('sqlite', { table }).split(';\n')[0]!.replace(/;$/, ''));
+  await off.init();
+  await sql.close();
+});
+
+test('the SQL store prunes again when init() follows close()', async () => {
+  const sql = new SQL(':memory:');
+  const store = new SqlSessionStore(sql, { table: 'sess_reuse', pruneInterval: 10 });
+  const prune = spyOn(store, 'prune');
+
+  await store.init();
+  await store.close();
+  await Bun.sleep(30);
+  prune.mockClear();
+  await store.init();
+  await Bun.sleep(50);
+  expect(prune).toHaveBeenCalled();
+  await store.close();
+  await sql.close();
 });
 
 test('the memory store drops the least recently used past max', async () => {

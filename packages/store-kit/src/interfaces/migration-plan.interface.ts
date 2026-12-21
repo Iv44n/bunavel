@@ -34,11 +34,4 @@ export interface MigrationPlan {
   readonly retry?: (error: unknown) => boolean;
   /** Statement errors that mean the statement already took effect: skipped. */
   readonly skip?: (error: unknown) => boolean;
-  /** The error a statement fails the run with, once retries are spent. Default: its own. */
-  readonly statementError?: (error: unknown) => unknown;
-  /**
-   * Reading the applied versions: which errors mean "none applied" (version 0). Default
-   * `'missing-table'`: any other error (no permission, a lost connection) is thrown.
-   */
-  readonly versionErrors?: 'missing-table' | 'any';
 }

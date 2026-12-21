@@ -2,12 +2,12 @@ import {
   bigintType,
   createTableTail,
   IDENTIFIER,
+  isCreateRace,
   isSqlDialect,
   MigrationRunner,
   prefixedTable,
   quoteIdentifier,
 } from '@bunavel/store-kit';
-import { WebhookSchemaError } from '../../errors';
 
 export type WebhookDialectName = 'postgres' | 'mysql' | 'sqlite';
 
@@ -157,8 +157,9 @@ export function migrations(dialect: WebhookDialectName, t: WebhookTables): strin
 
 /**
  * The webhook schema's migrations. No lock: every statement is `create ... if not exists` and
- * version rows are inserted ignoring conflicts, so instances booting together can all run them.
- * The first version creates the versions table itself.
+ * version rows are inserted ignoring conflicts, so instances booting together can all run them;
+ * a lost creation race on Postgres is retried, any other error fails at once. Only a missing
+ * versions table reads as version 0. The first version creates the versions table itself.
  */
 export function migrationRunner(dialect: WebhookDialectName, t: WebhookTables): MigrationRunner {
   return new MigrationRunner({
@@ -166,13 +167,7 @@ export function migrationRunner(dialect: WebhookDialectName, t: WebhookTables): 
     table: t.migrations,
     steps: migrations(dialect, t).map((statements, i) => ({ version: i + 1, statements })),
     pending: 'after-latest',
-    versionErrors: 'any',
-    // A concurrent `create ... if not exists` from another instance can fail once.
-    retry: () => true,
-    statementError: (error) =>
-      new WebhookSchemaError(`webhook store: migrating failed: ${(error as Error)?.message}`, {
-        cause: error,
-      }),
+    retry: isCreateRace,
   });
 }
 

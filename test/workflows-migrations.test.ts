@@ -209,3 +209,18 @@ for (const [dialect, url] of BACKENDS)
       expect(await client.result(id)).toBe(1);
     });
   });
+
+test('migrationSql records each version ignoring only a duplicate version', () => {
+  for (const dialect of ['postgres', 'sqlite'] as const) {
+    const rows = SqlWorkflowStore.migrationSql(dialect)
+      .split(';\n')
+      .filter((s) => s.startsWith('insert'));
+
+    expect(rows.length).toBeGreaterThan(0);
+
+    for (const row of rows)
+      expect(row.replace(/;$/, '')).toEndWith('on conflict (version) do nothing');
+  }
+
+  expect(SqlWorkflowStore.migrationSql('mysql')).toContain('insert ignore into');
+});

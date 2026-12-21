@@ -9,6 +9,7 @@ import {
   isSqlDialect,
   migrateByDefault,
   quoteIdentifier,
+  ReadyOnce,
   splitTableName,
   type SqlDialectName,
 } from '@bunavel/store-kit';
@@ -99,6 +100,7 @@ export class SqlSessionStore implements SessionStore {
   private readonly defaultTable: boolean;
   private readonly pruneInterval: number;
   private timer: ReturnType<typeof setInterval> | undefined;
+  private readonly readiness = new ReadyOnce(() => this.setUp());
 
   constructor(
     readonly sql: SQL,
@@ -112,7 +114,25 @@ export class SqlSessionStore implements SessionStore {
     this.pruneInterval = options.pruneInterval ?? 10 * 60_000;
   }
 
+  /**
+   * Create the table (`migrate`), else check it exists, then start pruning. The setup runs
+   * once: callers at the same time share it, and a failed run is forgotten so the next call
+   * retries. Pruning starts again on an `init()` after `close()`.
+   */
   async init(): Promise<void> {
+    await this.readiness.ready();
+
+    if (this.pruneInterval > 0 && this.timer === undefined) {
+      this.timer = setInterval(() => {
+        this.prune().catch((error: unknown) =>
+          console.error('[bunavel] session: pruning expired sessions failed', error),
+        );
+      }, this.pruneInterval);
+      this.timer.unref?.();
+    }
+  }
+
+  private async setUp(): Promise<void> {
     if (this.dialect === 'sqlite') await ensureBusyTimeout(this.sql);
 
     if (this.defaultTable)
@@ -136,15 +156,6 @@ export class SqlSessionStore implements SessionStore {
           { cause: error },
         );
       }
-    }
-
-    if (this.pruneInterval > 0 && this.timer === undefined) {
-      this.timer = setInterval(() => {
-        this.prune().catch((error: unknown) =>
-          console.error('[bunavel] session: pruning expired sessions failed', error),
-        );
-      }, this.pruneInterval);
-      this.timer.unref?.();
     }
   }
 

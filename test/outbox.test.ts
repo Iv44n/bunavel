@@ -851,6 +851,9 @@ describe('schema, retention, leader election, concurrency', () => {
     expect(outboxSchemaSql('mysql')).toContain(
       'insert ignore into `bunavel_outbox_messages_migrations`',
     );
+    // The version row's clock works on any SQLite (unixepoch('subsec') needs 3.42).
+    expect(outboxSchemaSql('sqlite')).not.toContain('unixepoch');
+    expect(outboxSchemaSql('sqlite')).toContain("julianday('now')");
     await sql.unsafe(outboxSchemaSql('sqlite'));
     expect(await outboxSchemaStatus(sql)).toMatchObject({ version: 1, upToDate: true });
     await boot({ sql, ensureSchema: false });

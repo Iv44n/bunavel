@@ -1,9 +1,9 @@
 import type { SQL } from 'bun';
-import { errnoOf } from '@bunavel/store-kit';
+import { epochMsSql, errnoOf } from '@bunavel/store-kit';
 import type { OutboxDialect, OutboxRow } from '../interfaces/outbox-dialect.interface';
 import type { TableNames } from '../utils/table-names';
 
-const NOW = 'cast(unix_timestamp(now(3)) * 1000 as signed)';
+const NOW = epochMsSql('mysql');
 
 /** Lock-wait deadlock (1213) and MariaDB's "record has changed since last read" (1020). */
 const CONTENTION = new Set([1213, 1020]);

@@ -34,12 +34,15 @@ export class MigrationRunner {
     return withMigrationLock(sql, this.plan.dialect, lock, (tx) => this.apply(tx));
   }
 
-  /** The highest version recorded; errors as the plan's `versionErrors` says. */
+  /**
+   * The highest version recorded, 0 when the versions table is missing. Any other error (no
+   * permission, a lost connection) is thrown, never read as version 0.
+   */
   async version(sql: SQL): Promise<number> {
     try {
       return await this.readVersion(sql);
     } catch (error) {
-      if (this.isNoVersions(error)) return 0;
+      if (isMissingTable(error)) return 0;
 
       throw error;
     }
@@ -68,7 +71,7 @@ export class MigrationRunner {
 
       out.push(
         ...step.statements,
-        versionRowSql(dialect, table, step.version, options.appliedAt ?? '0', options.conflict),
+        versionRowSql(dialect, table, step.version, options.appliedAt ?? '0'),
       );
     }
 
@@ -107,14 +110,10 @@ export class MigrationRunner {
 
       return new Set(rows.map((r) => Number(r.version)));
     } catch (error) {
-      if (this.isNoVersions(error)) return new Set();
+      if (isMissingTable(error)) return new Set();
 
       throw error;
     }
-  }
-
-  private isNoVersions(error: unknown): boolean {
-    return this.plan.versionErrors === 'any' || isMissingTable(error);
   }
 
   private async statement(sql: SQL, text: string): Promise<void> {
@@ -123,7 +122,7 @@ export class MigrationRunner {
     } catch (error) {
       if (this.plan.skip?.(error)) return;
 
-      throw this.plan.statementError ? this.plan.statementError(error) : error;
+      throw error;
     }
   }
 

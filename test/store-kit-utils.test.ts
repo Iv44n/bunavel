@@ -4,6 +4,7 @@ import {
   affectedRows,
   detectDialect,
   ensureBusyTimeout,
+  epochMsSql,
   isBunTransaction,
   isCreateRace,
   isMissingTable,
@@ -96,8 +97,8 @@ describe('table names', () => {
     expect(versionRowSql('postgres', 't', 2, 'now()')).toBe(
       'insert into "t" (version, applied_at) values (2, now()) on conflict (version) do nothing',
     );
-    expect(versionRowSql('sqlite', 't', 3, '0', 'any')).toBe(
-      'insert into "t" (version, applied_at) values (3, 0) on conflict do nothing',
+    expect(versionRowSql('sqlite', 't', 3, '0')).toBe(
+      'insert into "t" (version, applied_at) values (3, 0) on conflict (version) do nothing',
     );
   });
 });
@@ -156,6 +157,33 @@ describe('rows and errors', () => {
     expect(isCreateRace({ errno: '42P07' })).toBe(true);
     expect(isCreateRace({ errno: '23505' })).toBe(true);
     expect(isCreateRace({ errno: '42601' })).toBe(false);
+  });
+});
+
+describe('epochMsSql', () => {
+  test('SQLite gives the exact millisecond, the same as unixepoch(subsec)', async () => {
+    const sql = new SQL(':memory:');
+    const [{ v }] = await sql.unsafe<[{ v: string }]>('select sqlite_version() as v');
+    const atTimes = await sql.unsafe<Array<{ ms: number; ours: number }>>(`
+      with recursive n(i) as (select 0 union all select i + 1 from n where i < 99999),
+      t(ms) as (select 1500000000000 + i * 7919 + (i * i % 1000) from n)
+      select ms, ${epochMsSql('sqlite').replace("'now'", "strftime('%Y-%m-%d %H:%M:%f', ms / 1000.0, 'unixepoch')")} as ours
+        from t`);
+
+    // unixepoch('subsec') needs SQLite 3.42: compare with it only where it exists, reading the
+    // same instant both ways in one statement, many times over.
+    if (v.localeCompare('3.42', undefined, { numeric: true }) >= 0) {
+      const rows = await sql.unsafe<Array<{ ours: number; subsec: number }>>(`
+        with recursive n(i) as (select 0 union all select i + 1 from n where i < 4999)
+        select ${epochMsSql('sqlite')} as ours, cast(unixepoch('subsec') * 1000 as integer) as subsec
+          from n`);
+
+      expect(rows.filter((r) => r.ours !== r.subsec)).toEqual([]);
+    }
+
+    expect(atTimes.filter((r) => r.ours !== r.ms)).toEqual([]);
+    expect(epochMsSql('sqlite')).not.toContain('unixepoch');
+    await sql.close();
   });
 });
 

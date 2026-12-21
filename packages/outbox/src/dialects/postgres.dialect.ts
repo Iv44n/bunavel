@@ -1,7 +1,8 @@
+import { epochMsSql } from '@bunavel/store-kit';
 import type { OutboxDialect, OutboxRow } from '../interfaces/outbox-dialect.interface';
 import type { TableNames } from '../utils/table-names';
 
-const NOW = '(extract(epoch from clock_timestamp()) * 1000)::bigint';
+const NOW = epochMsSql('postgres');
 
 /**
  * Postgres. Claims are one statement: a `FOR UPDATE OF m SKIP LOCKED` CTE picks the due rows

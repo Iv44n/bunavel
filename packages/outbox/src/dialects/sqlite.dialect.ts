@@ -1,8 +1,9 @@
-import { ensureBusyTimeout } from '@bunavel/store-kit';
+import { ensureBusyTimeout, epochMsSql } from '@bunavel/store-kit';
 import type { OutboxDialect, OutboxRow } from '../interfaces/outbox-dialect.interface';
 import type { TableNames } from '../utils/table-names';
 
-const NOW = "cast(unixepoch('subsec') * 1000 as integer)";
+/** Epoch ms on the database's clock; works on any SQLite version. */
+const NOW = epochMsSql('sqlite');
 
 /**
  * SQLite has no row locks: a database has one writer at a time. A claim is a single

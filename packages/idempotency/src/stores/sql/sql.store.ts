@@ -72,8 +72,21 @@ export class SqlIdempotencyStore implements IdempotencyStore {
     this.pruneInterval = options.pruneInterval ?? 10 * 60_000;
   }
 
-  init(): Promise<void> {
-    return this.readiness.ready();
+  /**
+   * Create the table (`migrate`), else check it exists, then start pruning. The setup runs
+   * once; pruning starts again on an `init()` after `close()`.
+   */
+  async init(): Promise<void> {
+    await this.readiness.ready();
+
+    if (this.pruneInterval > 0 && this.timer === undefined) {
+      this.timer = setInterval(() => {
+        this.prune().catch((error: unknown) =>
+          console.error('[bunavel] idempotency: pruning expired keys failed', error),
+        );
+      }, this.pruneInterval);
+      this.timer.unref?.();
+    }
   }
 
   private async setUp(): Promise<void> {
@@ -100,15 +113,6 @@ export class SqlIdempotencyStore implements IdempotencyStore {
           { cause: error },
         );
       }
-    }
-
-    if (this.pruneInterval > 0) {
-      this.timer = setInterval(() => {
-        this.prune().catch((error: unknown) =>
-          console.error('[bunavel] idempotency: pruning expired keys failed', error),
-        );
-      }, this.pruneInterval);
-      this.timer.unref?.();
     }
   }
 

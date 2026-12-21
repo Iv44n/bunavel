@@ -8,13 +8,29 @@ import {
   type WebhookTables,
 } from './schema';
 
-/** The applied schema version, 0 when the migrations table doesn't exist. */
-export function schemaVersion(
+/** `error` as a WebhookSchemaError, unless it is one already. */
+function schemaError(error: unknown, what: string): WebhookSchemaError {
+  if (error instanceof WebhookSchemaError) return error;
+
+  return new WebhookSchemaError(`webhook store: ${what} failed: ${(error as Error)?.message}`, {
+    cause: error,
+  });
+}
+
+/**
+ * The applied schema version, 0 when the migrations table doesn't exist. Any other error (no
+ * permission, a lost connection) is a WebhookSchemaError, never read as version 0.
+ */
+export async function schemaVersion(
   sql: SQL,
   dialect: WebhookDialectName,
   t: WebhookTables,
 ): Promise<number> {
-  return migrationRunner(dialect, t).version(sql);
+  try {
+    return await migrationRunner(dialect, t).version(sql);
+  } catch (error) {
+    throw schemaError(error, 'reading the schema version');
+  }
 }
 
 /**
@@ -40,5 +56,9 @@ export async function migrateSchema(
         `apply migrationSql('${dialect}') in a migration`,
     );
 
-  await migrationRunner(dialect, t).run(sql);
+  try {
+    await migrationRunner(dialect, t).run(sql);
+  } catch (error) {
+    throw schemaError(error, 'migrating');
+  }
 }

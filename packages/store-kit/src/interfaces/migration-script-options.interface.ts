@@ -4,9 +4,4 @@ export interface MigrationScriptOptions {
   readonly from?: number;
   /** `applied_at` in the version rows, as SQL. Default `0`. */
   readonly appliedAt?: string;
-  /**
-   * The conflict a version row ignores on Postgres and SQLite: `'version'` writes
-   * `on conflict (version) do nothing` (the default), `'any'` writes `on conflict do nothing`.
-   */
-  readonly conflict?: 'version' | 'any';
 }

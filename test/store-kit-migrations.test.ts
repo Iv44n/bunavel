@@ -109,7 +109,7 @@ describe("MigrationRunner, 'unrecorded' (the default)", () => {
     expect(await versions(sql)).toEqual([1]);
   });
 
-  test('skip treats an error as applied; statementError maps the rest', async () => {
+  test('skip treats an error as applied; the rest fail the run as they are', async () => {
     const sql = open();
     const twice = [
       STEPS[0]!,
@@ -121,15 +121,11 @@ describe("MigrationRunner, 'unrecorded' (the default)", () => {
     ).toEqual([1, 2]);
 
     const other = open();
-    const failed = await runner({
-      steps: twice,
-      statementError: (e) => new RangeError(`mapped: ${(e as Error).message}`),
-    })
+    const failed = await runner({ steps: twice })
       .run(other)
       .catch((error: unknown) => error);
 
-    expect(failed).toBeInstanceOf(RangeError);
-    expect((failed as Error).message).toStartWith('mapped: ');
+    expect((failed as Error).message).toMatch(/already exists/);
     expect(isDuplicateSchemaObject({ errno: 1061 })).toBe(true);
     expect(isDuplicateSchemaObject({ errno: 1060 })).toBe(true);
     expect(isDuplicateSchemaObject({ errno: 1062 })).toBe(false);
@@ -186,7 +182,6 @@ describe("MigrationRunner, 'after-latest'", () => {
     const r = runner({
       tableSql: undefined,
       pending: 'after-latest',
-      versionErrors: 'any',
       steps: [{ version: 1, statements: [TABLE_SQL, ...STEPS[0]!.statements] }, STEPS[1]!],
     });
 
@@ -210,12 +205,12 @@ describe('MigrationRunner versions', () => {
     expect(new MigrationRunner({ dialect: 'sqlite', table: 't', steps: [] }).latest).toBe(0);
   });
 
-  test("versionErrors 'missing-table' throws other errors; 'any' reads them as 0", async () => {
+  test('version() and run() throw any error but a missing table', async () => {
     const sql = open();
 
     await sql.unsafe('create table "kit_migrations" (other integer)');
     await expect(runner().version(sql)).rejects.toThrow(/no such column/);
-    expect(await runner({ versionErrors: 'any' }).version(sql)).toBe(0);
+    await expect(runner({ tableSql: undefined }).run(sql)).rejects.toThrow(/no such column/);
   });
 });
 
@@ -239,8 +234,8 @@ describe('MigrationRunner.script()', () => {
         'insert ignore into `app`.`kit_migrations` (version, applied_at) values (2, now());',
       ].join('\n'),
     );
-    expect(plan('sqlite').script({ from: 1, conflict: 'any' })).toEndWith(
-      'values (2, 0) on conflict do nothing;',
+    expect(plan('sqlite').script({ from: 1 })).toEndWith(
+      'values (2, 0) on conflict (version) do nothing;',
     );
     expect(plan('sqlite').script({ from: 2 })).toBe('');
   });

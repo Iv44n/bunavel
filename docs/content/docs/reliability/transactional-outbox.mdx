@@ -386,7 +386,7 @@ With `leader`, the other instances retry every `ttl / 3`, and a lost lease ends 
 - **MySQL:** a short READ COMMITTED transaction (`SELECT ... FOR UPDATE SKIP LOCKED`, the `UPDATE`, then a read). It is retried at once a few times when it loses a race (deadlock 1213, or MariaDB's 1020).
 - **SQLite:** one `UPDATE ... WHERE seq IN (SELECT ... LIMIT n) RETURNING *` under the database's single write lock.
 
-Every later write (published, retry, dead) is fenced by the claim's random token. A relay that paused past its lease changes nothing and reports `lease-lost`; the message may then have been published twice. Times come from the database clock (`clock_timestamp()`, `now(3)`, `unixepoch('subsec')`), so relays on skewed hosts agree.
+Every later write (published, retry, dead) is fenced by the claim's random token. A relay that paused past its lease changes nothing and reports `lease-lost`; the message may then have been published twice. Times come from the database clock (`clock_timestamp()`, `current_timestamp(3)`, `julianday('now')`, which works on any SQLite version), so relays on skewed hosts agree.
 
 A crash mid-publish leaves the lease to expire, and another relay publishes again. The crashed attempt counts. A message claimed again after its last attempt is dead-lettered as `exhausted` without being published, so a message that crashes the process can't crash-loop the relays.
 

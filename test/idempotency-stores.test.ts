@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { RedisClient, SQL } from 'bun';
 import { Bunavel, Controller, Module, Post, type Ctx } from 'bunavel';
 import {
@@ -264,5 +264,21 @@ test('the SQL store prunes expired keys', async () => {
   await store.claim('b', 'f', 60_000);
   await Bun.sleep(30);
   expect(await store.prune()).toBe(1);
+  await sql.close();
+});
+
+test('the SQL store prunes again when init() follows close()', async () => {
+  const sql = new SQL(':memory:');
+  const store = new SqlIdempotencyStore(sql, { pruneInterval: 10 });
+  const prune = spyOn(store, 'prune');
+
+  await store.init();
+  await store.close();
+  await Bun.sleep(30);
+  prune.mockClear();
+  await store.init();
+  await Bun.sleep(50);
+  expect(prune).toHaveBeenCalled();
+  await store.close();
   await sql.close();
 });
