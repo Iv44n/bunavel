@@ -940,6 +940,47 @@ describe('module middleware', () => {
       );
     });
 
+    test('a route no targeted middleware reaches still refuses paths that normalize elsewhere', async () => {
+      @Controller('/u')
+      class Pairs {
+        @Get('/:id/:key')
+        get() {
+          return 'pair';
+        }
+      }
+      @Module({ controllers: [Pairs] })
+      class Root {
+        configure(c: MiddlewareConsumer) {
+          c.apply(auth).forRoutes('/u/:id');
+        }
+      }
+      await live(Root, async (server) => {
+        expect(await rawStatus(server, '/u/a/b')).toBe(200);
+        expect(await rawStatus(server, '/u/a%23b/c')).toBe(200);
+        expect(await rawStatus(server, '/u/x')).toBe(401);
+
+        // Bun routes these to '/u/:id/:key', but they normalize to '/u/x' (where the
+        // middleware applies) or out of '/u': refused, then handled as that path's 404.
+        for (const [target, expected] of [
+          ['/u/x#/b', 401],
+          ['/u/x?/b', 401],
+          ['/u/%2e%2e/b', 404],
+          ['/u/..\\x/b', 404],
+          // The shortcut that skips reading req.url relies on Bun matching literal segments
+          // byte for byte: these must never reach the route.
+          ['//u/a/b', 404],
+          ['/u//a/b', 404],
+          ['/U/a/b', 404],
+          ['/%75/a/b', 404],
+        ] as const) {
+          expect({ target, status: await rawStatus(server, target) }).toEqual({
+            target,
+            status: expected,
+          });
+        }
+      });
+    });
+
     test('routes Bun names or encodes unusually still work under the strict check', async () => {
       @Controller('/flights')
       class Flights {

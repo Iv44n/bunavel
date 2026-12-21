@@ -8,6 +8,12 @@ minor release may include breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- Routes with `:params` check the request path faster once any middleware is limited to some paths.
+  The check no longer reads the URL when the params Bun read are plain, and splits the route
+  template once instead of on every request.
+
 ## [0.2.1] - 2026-12-21
 
 ### Added

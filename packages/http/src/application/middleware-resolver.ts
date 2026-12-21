@@ -10,8 +10,6 @@ import {
 import type { MiddlewareFunction, RouteTarget } from '../http/middleware/middleware.interface';
 import {
   decide,
-  fitsTemplate,
-  hasAmbiguousSegments,
   isCatchAll,
   pathOf,
   requestMatches,
@@ -21,8 +19,8 @@ import {
 import { groupCoverage, shapeOf } from '../http/middleware/header-passes';
 import { type CoveredRoute, routesCompiledHook } from '../http/middleware/middleware-hooks';
 import { nativeStaticEffect } from '../http/middleware/native-static';
+import { paramsCheck, templateCheck } from '../http/middleware/template-check';
 import { toMiddlewareFunction } from '../http/middleware/to-middleware-function';
-import { decodeParam } from '../http/router/decode-param';
 import { isScoped } from '../http/scope';
 import { pathnameOf } from '../utils/pathname-of';
 import type { RouteDefinition } from '../interfaces/route-definition.interface';
@@ -293,20 +291,20 @@ export class MiddlewareResolver {
     if (fixed && !strict) return { plan: fixed, scoped };
 
     const byMask = new Map<string, MiddlewareFunction[]>();
+    // With a missing or unparseable Host, Bun leaves '..' unresolved in req.url: refused too.
+    const fits = template === undefined ? undefined : templateCheck(template);
+    // Reading req.url makes Bun build the URL string: a fixed plan skips it when it can.
+    const quick = fixed && template !== undefined ? paramsCheck(template) : undefined;
 
     const plan: MiddlewareSelector = (req) => {
-      if (template !== undefined) {
-        const path = pathnameOf(req.url);
+      if (quick?.(req.params)) return fixed!;
 
-        // With a missing or unparseable Host, Bun leaves '..' unresolved in req.url: refuse.
-        if (hasAmbiguousSegments(path)) return null;
+      const path = pathnameOf(req.url);
 
-        if (!fitsTemplate(template, path, req.params, decodeParam)) return null;
-      }
+      if (fits && !fits(path, req.params)) return null;
 
       if (fixed) return fixed;
 
-      const path = pathnameOf(req.url);
       let mask = '';
 
       for (const e of entries) {
