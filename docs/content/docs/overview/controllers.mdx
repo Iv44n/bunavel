@@ -211,6 +211,34 @@ photo() {
 }
 ```
 
+### Static responses
+
+When a GET route always sends the same answer, mark it with `@Static()`. The handler runs once, when
+the app starts, and Bun sends the response from native code without running JavaScript per request.
+Bun also adds an `ETag` and answers a matching `If-None-Match` with `304`:
+
+```ts title="src/app.controller.ts"
+@Static()
+@Get('/health')
+health(ctx: Ctx<'/health'>) {
+  ctx.header('cache-control', 'no-store');
+  return { ok: true };
+}
+```
+
+The handler runs while routes compile, before `onApplicationBootstrap` hooks, once for each path it
+serves (each URI version). It gets a context without a real request, so `ctx.ip` and `ctx.cookies`
+aren't there. It can set a status and headers, and must return its value synchronously, not as a
+stream or a file; a `Response` it builds itself needs a buffered body. Startup fails for a `POST`
+route, an `@Sse()` route, a route with schemas, or a path with a `:param` or `*`, including one
+from a controller or module prefix.
+
+A static route is served natively only when nothing else would run on it: no guards, interceptors or
+middleware, no request-scoped providers, no header or media-type versioning, and nothing observing
+requests (the logger module's access logs and request ids, or telemetry). Otherwise it's served as
+usual and the handler runs on every request, so nothing is skipped. `app.handle()` returns a copy of
+the response, without the ETag.
+
 ### Errors
 
 To answer with an error, throw an `HttpException`, such as `NotFoundException`. It becomes a JSON

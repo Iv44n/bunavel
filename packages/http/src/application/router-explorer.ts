@@ -2,11 +2,13 @@ import { cancelsOnDisconnect } from '../http/decorators/cancel-on-disconnect.dec
 import type { Class, ModuleRef } from '@bunavel/core';
 import { handlerMarksWanted, markHandler } from '@bunavel/core/internal';
 import { compileRoute } from '../http/compiler/compile-route';
+import { staticHandler, staticResponse } from '../http/compiler/static-route';
 import type { Context } from '../http/context';
 import type { ErrorMapper } from '../http/error-mapping/error-mapper.interface';
 import { getControllerPrefix } from '../http/decorators/controller.decorator';
 import { type EnhancerDef, getEnhancers } from '../http/decorators/enhancer.decorator';
-import { getRoutes } from '../http/decorators/route.decorators';
+import { getRoutes, type RouteDef } from '../http/decorators/route.decorators';
+import { STATIC_ROUTE } from '../http/http.constants';
 import type { CanActivate } from '../http/interfaces/can-activate.interface';
 import type { Enhancer } from '../http/interfaces/enhancer.interface';
 import type { ExceptionFilter } from '../http/interfaces/exception-filter.interface';
@@ -138,6 +140,9 @@ export class RouterExplorer {
       ];
       const enhancersScoped =
         guards.some(isScoped) || interceptors.some(isScoped) || filters.some(isScoped);
+      const isStatic = metadata.get(STATIC_ROUTE) === true;
+
+      if (isStatic) for (const t of targets) checkStatic(def, t.path, where);
 
       for (const { path, base, version, versionBase } of targets) {
         this.registry.bases.add(base);
@@ -152,35 +157,48 @@ export class RouterExplorer {
           controller: controllerClass,
           version,
         });
+        // Nothing else to run: Bun sends the response itself (see @Static()).
+        const servesStatic =
+          isStatic &&
+          Array.isArray(middleware.plan) &&
+          middleware.plan.length === 0 &&
+          !byRequest &&
+          !binding.scoped &&
+          guards.length === 0 &&
+          interceptors.length === 0 &&
+          this.config.instrumentation?.active !== true;
 
-        const compiled = compileRoute({
-          info: {
-            controller: controllerClass,
-            handler: String(def.key),
-            method: def.method,
-            path,
-            version,
-            metadata,
-            maxBodySize: def.schemas ? routeBodyLimit(def.schemas) : undefined,
-            sse: def.sse !== undefined,
-            app: mod.container,
-          },
-          handler,
-          schemas: def.schemas,
-          guards,
-          sse: def.sse,
-          interceptors,
-          filters,
-          onUnhandled,
-          instrumentation: this.config.instrumentation,
-          held,
-          cancelOnDisconnect: cancelsOnDisconnect(metadata, cancelDefault),
-          mappers,
-          // A request the selector refuses goes through the normal 404 handling, observed.
-          onMismatch: fallback.observedNotFound,
-          middleware: middleware.plan,
-          scoped: binding.scoped || middleware.scoped || enhancersScoped,
-        });
+        const info = {
+          controller: controllerClass,
+          handler: String(def.key),
+          method: def.method,
+          path,
+          version,
+          metadata,
+          maxBodySize: def.schemas ? routeBodyLimit(def.schemas) : undefined,
+          sse: def.sse !== undefined,
+          app: mod.container,
+        };
+        const compiled = servesStatic
+          ? staticHandler(staticResponse(handler, info, where))
+          : compileRoute({
+              info,
+              handler,
+              schemas: def.schemas,
+              guards,
+              sse: def.sse,
+              interceptors,
+              filters,
+              onUnhandled,
+              instrumentation: this.config.instrumentation,
+              held,
+              cancelOnDisconnect: cancelsOnDisconnect(metadata, cancelDefault),
+              mappers,
+              // A request the selector refuses goes through the normal 404 handling, observed.
+              onMismatch: fallback.observedNotFound,
+              middleware: middleware.plan,
+              scoped: binding.scoped || middleware.scoped || enhancersScoped,
+            });
 
         if (byRequest) {
           this.versioned.add(path, def.method, version, compiled, where, metadata);
@@ -210,6 +228,23 @@ export class RouterExplorer {
       }
     }
   }
+}
+
+/** A @Static() route answers one GET path, whatever the request: nothing in it may vary. */
+function checkStatic(def: RouteDef, path: string, where: string): void {
+  const why =
+    def.method !== 'GET'
+      ? `it's a ${def.method} route; only GET routes can be static`
+      : /[:*]/.test(path)
+        ? // The full path: a controller or module prefix can hold the parameter.
+          `its path '${path}' has a parameter or wildcard`
+        : def.sse
+          ? "it's an @Sse() route"
+          : def.schemas
+            ? 'it declares schemas'
+            : undefined;
+
+  if (why) throw new Error(`${where}: @Static() doesn't apply: ${why}`);
 }
 
 /** A wildcard must be the whole final segment, which is how Bun reads one. */

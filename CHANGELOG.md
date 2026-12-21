@@ -8,6 +8,15 @@ minor release may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **`@Static()` routes.** A GET route marked `@Static()` runs its handler once, while routes compile,
+  and Bun sends the response from native code, with an ETag and 304s, without running JavaScript per
+  request. It applies only when nothing else would run on the route (no guards, interceptors,
+  middleware, request-scoped providers, header or media-type versioning, or request observers such
+  as the logger module's access logs and telemetry); otherwise the route is served as usual. A
+  `POST` or `@Sse()` route, a route with schemas, or a path with a `:param` or `*` fails at startup.
+
 ### Changed
 
 - Routes with `:params` check the request path faster once any middleware is limited to some paths.

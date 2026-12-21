@@ -74,6 +74,7 @@ export { UseInterceptors } from './http/decorators/use-interceptors.decorator';
 export { UseFilters } from './http/decorators/use-filters.decorator';
 export { SetMetadata } from './http/decorators/set-metadata.decorator';
 export { CancelOnDisconnect } from './http/decorators/cancel-on-disconnect.decorator';
+export { Static } from './http/decorators/static.decorator';
 export type { Routes } from './http/router/router';
 export type { StaticAssetsOptions } from './http/static/static.interface';
 export type { HtmlOptions } from './http/html/html.interface';

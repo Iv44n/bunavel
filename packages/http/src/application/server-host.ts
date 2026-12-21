@@ -3,6 +3,7 @@ import type { ModuleRef } from '@bunavel/core';
 import type { Server, TLSOptions } from 'bun';
 import { isClusterWorker } from '../cluster/cluster-worker';
 import type { HeldScopes } from '../http/compiler/held-scopes';
+import { nativeRoutes } from '../http/compiler/static-route';
 import type { Routes } from '../http/router/router';
 import type { ListenOptions } from '../listen';
 import { SHUTDOWN_CONTROLLER } from '../shutdown/shutdown.constants';
@@ -68,7 +69,7 @@ export class ServerHost {
         development: opts.development ?? process.env.NODE_ENV !== 'production',
         maxRequestBodySize: opts.maxRequestBodySize,
         tls: input.tls,
-        routes: input.routes,
+        routes: nativeRoutes(input.routes),
         fetch: input.fetch,
         error: uncaught,
         websocket: ws.handler,
@@ -103,7 +104,9 @@ export class ServerHost {
 
   /** Hands the running server a new route table (fetch, error and websocket stay). */
   reload(routes: Routes): void {
-    this.server?.reload({ routes } as Parameters<Server<unknown>['reload']>[0]);
+    this.server?.reload({ routes: nativeRoutes(routes) } as Parameters<
+      Server<unknown>['reload']
+    >[0]);
   }
 
   /** Stops accepting requests, waiting up to `timeout` ms for in-flight ones. Undefined if not listening. */
