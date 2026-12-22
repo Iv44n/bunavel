@@ -87,6 +87,7 @@ type Wake =
   | typeof TICK
   | typeof ABORT
   | { readonly result: IteratorResult<unknown> }
+  | { readonly flushed: PromiseLike<unknown> }
   | { readonly error: unknown };
 
 const iteratorOf = (source: SseSource): AsyncIterator<unknown> | Iterator<unknown> =>
@@ -173,6 +174,71 @@ function frames(
     }
   };
 
+  const pump = async (
+    controller: ReadableStreamDirectController,
+    it: AsyncIterator<unknown> | Iterator<unknown>,
+  ) => {
+    // write() returns a promise only while the destination is backed up: wait for it then.
+    const write = (text: string): PromiseLike<unknown> | undefined => {
+      const pending: unknown = text === '' ? 0 : controller.write(text);
+
+      return typeof pending === 'number' ? undefined : (pending as PromiseLike<unknown>);
+    };
+
+    const step = () => {
+      try {
+        Promise.resolve(it.next()).then(onResult, onFailure);
+      } catch (error) {
+        onFailure(error);
+      }
+    };
+
+    const onFailure = (error: unknown) => deliver({ error });
+
+    // While the loop is parked, events are written here: waking it costs a promise and an await each.
+    const onResult = (result: IteratorResult<unknown>) => {
+      try {
+        if (waiter === undefined || aborted || result.done) return deliver({ result });
+
+        const flushed = write(formatSse(result.value));
+
+        if (aborted) return void flushed?.then(undefined, onError);
+
+        if (flushed) return deliver({ flushed });
+      } catch (error) {
+        return onFailure(error);
+      }
+
+      timer?.refresh();
+      step();
+    };
+
+    let flushed = write(first);
+    let wake: Wake | undefined;
+
+    for (;;) {
+      if (flushed) await flushed;
+
+      if (aborted) return; // set by the abort listener or cancel()
+
+      if (wake !== TICK) step();
+
+      wake = ready ?? (await new Promise<Wake>(waitFor));
+      ready = undefined;
+
+      if (wake === ABORT || aborted) return;
+
+      if (wake === TICK) flushed = write(KEEP_ALIVE);
+      else if ('error' in wake) throw wake.error;
+      else if ('flushed' in wake) flushed = wake.flushed;
+      else if (wake.result.done) {
+        finished = true;
+
+        return;
+      } else flushed = write(formatSse(wake.result.value));
+    }
+  };
+
   // Bun calls this once it starts reading the body, so a dropped response never starts the source.
   const run = async (controller: ReadableStreamDirectController) => {
     // One loop per stream, whatever calls pull() again.
@@ -188,50 +254,8 @@ function frames(
 
     try {
       const it = (iterator = iteratorOf(source));
-      // write() returns a promise only while the destination is backed up: wait for it then.
-      let pending = controller.write(first);
 
-      if (typeof pending !== 'number') await pending;
-
-      for (;;) {
-        if (aborted) return; // set by the abort listener or cancel()
-
-        ready = undefined;
-        Promise.resolve(call ? runInCall(call, () => it.next()) : it.next()).then(
-          (result) => deliver({ result }),
-          (error: unknown) => deliver({ error }),
-        );
-        let result: IteratorResult<unknown> | undefined;
-
-        while (result === undefined) {
-          const wake = ready ?? (await new Promise<Wake>(waitFor));
-
-          ready = undefined;
-
-          if (wake === ABORT || aborted) return;
-
-          if (wake === TICK) {
-            pending = controller.write(KEEP_ALIVE);
-
-            if (typeof pending !== 'number') await pending;
-          } else if ('error' in wake) throw wake.error;
-          else result = wake.result;
-        }
-
-        if (result.done) {
-          finished = true;
-
-          return;
-        }
-
-        const frame = formatSse(result.value);
-
-        if (frame === '') continue;
-
-        pending = controller.write(frame);
-
-        if (typeof pending !== 'number') await pending;
-      }
+      await (call ? runInCall(call, () => pump(controller, it)) : pump(controller, it));
     } catch (error) {
       // The status line is long gone: report it (HttpExceptions too, nothing else would) and end
       // the stream; an EventSource reconnects.
