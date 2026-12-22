@@ -140,8 +140,8 @@ ConfigModule.forRoot({ load: [AppConfig, DbConfig, CacheConfig] });
 
 ## Validation errors
 
-When validation fails, boot stops with a `ConfigValidationError`. It collects every issue of a config
-class into one message, so you fix them all at once rather than one restart at a time:
+When validation fails, boot stops with a `ConfigValidationError`. It collects every issue into
+one message, so you fix them all at once rather than one restart at a time:
 
 ```text
 ConfigValidationError: Invalid configuration for AppConfig:
@@ -153,6 +153,27 @@ ConfigValidationError: Invalid configuration for AppConfig:
 The error carries the config class name as `config`, and `issues`, a list of `{ key, message }`. Each
 key is the issue's path joined with dots, prefixed with the namespace. An issue on the whole input is
 keyed by the namespace alone, or `(root)` when the config has none.
+
+When several classes are invalid, the same error lists them all, each under its own heading:
+
+```text
+ConfigValidationError: Invalid configuration for DbConfig:
+  db.url: Invalid input: expected string, received undefined
+Invalid configuration for CacheConfig:
+  cache.url: Invalid input: expected string, received undefined
+```
+
+`config` is then the class names joined with a comma and a space (`DbConfig, CacheConfig`), and `issues`
+holds the issues of every class, in the same order. An issue doesn't say which class it belongs to, so
+give each class a namespace if you read `issues` in code.
+
+The error covers every `ConfigModule.forRoot()` in the app, not only the one whose class failed first. A
+class that two of them load is listed once, unless its issues differ. A module loaded later with
+`LazyModuleLoader` is validated when it loads.
+
+A schema that throws, rather than reporting issues, has nothing to list. If it throws before any class
+was found invalid, boot stops with the error it threw. If another class was already invalid, boot stops
+with the `ConfigValidationError`, and the thrown error is its `cause`.
 
 The message holds keys and the schema library's own reasons, never the values bunavel read. Zod 4's
 messages don't include the input, but some libraries echo what they received. Pass `formatIssue` to
@@ -184,7 +205,8 @@ const app = await Test.createTestingModule(AppModule)
   .compile();
 ```
 
-Each class gets a provider of its own, so overriding `AppConfig` still validates `DbConfig`.
+Each class gets a provider of its own, so overriding `AppConfig` still validates `DbConfig`,
+and the boot error never lists an overridden class.
 
 To validate against fixed variables instead, pass `env` and leave `process.env` alone:
 
@@ -194,8 +216,9 @@ ConfigModule.forRoot({ load: [AppConfig], env: { API_KEY: 'a-test-key-123' } });
 
 ## Loading config outside a module
 
-`loadConfig(cls, env, formatIssue?)` runs the same validation without the container, for scripts and
-tools that have no app. It resolves to the frozen object or rejects with `ConfigValidationError`:
+`loadConfig(cls, env, formatIssue?)` runs the same validation on one class without the container, for
+scripts and tools that have no app. It resolves to the frozen object or rejects with
+`ConfigValidationError`:
 
 ```ts title="scripts/migrate.ts"
 import { loadConfig } from 'bunavel/config';

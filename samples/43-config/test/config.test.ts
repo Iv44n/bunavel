@@ -38,9 +38,9 @@ describe('config classes', () => {
     expect(error).toBeInstanceOf(ConfigValidationError);
     const { config, issues, message } = error as ConfigValidationError;
 
-    // Validation stops at the first invalid class; its issues are reported together.
-    expect(config).toBe('AppConfig');
-    expect(issues.map((i) => i.key)).toEqual(['PORT', 'API_KEY']);
+    // Every invalid class is reported, in load order.
+    expect(config).toBe('AppConfig, DbConfig, MailConfig');
+    expect(issues.map((i) => i.key)).toEqual(['PORT', 'API_KEY', 'db.url', 'mail.from']);
     expect(message).not.toContain('short');
 
     const db = await loadConfig(DbConfig, env).catch((e: unknown) => e);

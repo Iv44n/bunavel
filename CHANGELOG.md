@@ -8,6 +8,15 @@ minor release may include breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **Boot reports every invalid config class at once.** With several invalid classes in
+  `ConfigModule.forRoot({ load })`, or in several `forRoot()` calls, boot stopped at the first one,
+  and the next showed up on the next start. The `ConfigValidationError` now lists the issues of all
+  of them, each class under its own heading; `config` holds their names, joined with `, `, and
+  `issues` all their issues. The error for a single invalid class is unchanged, and a class a test
+  overrides is still not validated.
+
 ## [0.2.1] - 2026-12-21
 
 ### Added

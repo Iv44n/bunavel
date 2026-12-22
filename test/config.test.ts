@@ -84,6 +84,7 @@ describe('ConfigModule', () => {
       'API_KEY',
       'NODE_ENV',
       'PORT',
+      'db.url',
     ]);
   });
 
