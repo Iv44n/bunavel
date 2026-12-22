@@ -28,6 +28,15 @@ minor release may include breaking changes.
   splits data into lines only when it has line breaks. A 10-event stream takes about 10% less server
   CPU. What is sent, and when, is unchanged.
 
+### Fixed
+
+- **A finished `addTimeout()` job leaves `SchedulerRegistry`.** Each one stayed in `list()` for the
+  life of the app, and adding its name again threw `already exists`. The job is now removed once it
+  has fired and its callback has settled; the returned `ScheduledJob` keeps `lastRun` and
+  `lastError`, and `start()` on it registers it again. `get(name)` therefore throws for a timeout
+  that has finished. `@Timeout()` jobs stay registered. Shutdown also stops jobs that a callback
+  starts while it is being waited for.
+
 ## [0.2.1] - 2026-12-21
 
 ### Added

@@ -1,6 +1,7 @@
 import { appLogger, currentModuleRef, instrumentationOf } from '@bunavel/core/internal';
 import type { ScheduleLogger } from './interfaces/schedule-logger.interface';
 import { MAX_TIMER_MS, consoleLogger } from './schedule.constants';
+import type { JobLifecycle } from './schedule.types';
 import { ScheduledJob } from './scheduled-job';
 
 /** Injectable registry of every scheduled job (decorated or added at runtime). */
@@ -10,6 +11,14 @@ export class SchedulerRegistry {
   private readonly instrumentation = instrumentationOf(currentModuleRef());
   /** Max ms to wait for running jobs on shutdown. */
   shutdownTimeout = 10_000;
+  private readonly oneOff: JobLifecycle = {
+    starting: (job) => {
+      if (this.jobs.get(job.name) !== job) this.add(job);
+    },
+    finished: (job) => {
+      if (this.jobs.get(job.name) === job) this.jobs.delete(job.name);
+    },
+  };
 
   list(): ScheduledJob[] {
     return [...this.jobs.values()];
@@ -54,6 +63,22 @@ export class SchedulerRegistry {
 
   addTimeout(name: string, ms: number, fn: () => unknown): ScheduledJob {
     return this.add(
+      new ScheduledJob(
+        name,
+        'timeout',
+        ms,
+        fn,
+        this.logger,
+        undefined,
+        this.instrumentation,
+        this.oneOff,
+      ),
+    );
+  }
+
+  /** @internal */
+  addDeclaredTimeout(name: string, ms: number, fn: () => unknown): ScheduledJob {
+    return this.add(
       new ScheduledJob(name, 'timeout', ms, fn, this.logger, undefined, this.instrumentation),
     );
   }
@@ -94,6 +119,7 @@ export class SchedulerRegistry {
     ]);
 
     clearTimeout(timer);
+    this.stopAll();
 
     if (result === 'timeout') {
       const still = running.filter((j) => j.running).map((j) => j.name);

@@ -2,7 +2,7 @@ import { type Instrumentation, observe, runDetached, runOutsideCall } from '@bun
 import type { CronJob } from 'bun';
 import type { ScheduleLogger } from './interfaces/schedule-logger.interface';
 import { MAX_TIMER_MS } from './schedule.constants';
-import type { JobKind } from './schedule.types';
+import type { JobKind, JobLifecycle } from './schedule.types';
 
 export class ScheduledJob {
   running = false;
@@ -14,6 +14,7 @@ export class ScheduledJob {
   private cronJob: CronJob | undefined = undefined;
   private timer: ReturnType<typeof setTimeout> | undefined = undefined;
   private startedAt = 0;
+  private fired = false;
   private current: Promise<void> | undefined = undefined;
 
   constructor(
@@ -26,6 +27,7 @@ export class ScheduledJob {
     readonly timeZone?: string,
     /** The app's observability hooks: each run is observed while it has observers. */
     private readonly instrumentation?: Instrumentation,
+    private readonly lifecycle?: JobLifecycle,
   ) {
     if (kind === 'cron') {
       let next: Date | null;
@@ -98,6 +100,8 @@ export class ScheduledJob {
       } finally {
         this.running = false;
         this.current = undefined;
+
+        if (this.fired) this.lifecycle?.finished(this);
       }
     })();
 
@@ -112,6 +116,8 @@ export class ScheduledJob {
   start(): this {
     if (this.active) return this;
 
+    this.lifecycle?.starting(this);
+
     // Timers keep the async context they were made in: one started in a request would hold
     // its Context (and see its call, observed call included) for as long as the job lives.
     runDetached(() => this.startTimer());
@@ -121,6 +127,7 @@ export class ScheduledJob {
 
   private startTimer(): void {
     this.startedAt = Date.now();
+    this.fired = false;
 
     if (this.kind === 'cron') {
       // Bun computes the next fire only after the callback settles, so cron runs never stack.
@@ -130,6 +137,7 @@ export class ScheduledJob {
     } else {
       this.timer = setTimeout(() => {
         this.timer = undefined;
+        this.fired = true;
         void this.run();
       }, this.schedule as number);
     }

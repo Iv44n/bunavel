@@ -65,7 +65,7 @@ export class ScheduleExplorer {
             ? this.registry.addCron(name, def.expression, fn, { timeZone: def.options.timeZone })
             : def.kind === 'interval'
               ? this.registry.addInterval(name, def.ms, fn)
-              : this.registry.addTimeout(name, def.ms, fn);
+              : this.registry.addDeclaredTimeout(name, def.ms, fn);
 
         started.push({ job, runOnInit: def.kind === 'cron' && def.options.runOnInit === true });
       }

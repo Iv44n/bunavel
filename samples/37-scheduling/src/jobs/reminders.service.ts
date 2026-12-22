@@ -22,7 +22,7 @@ export class RemindersService {
 
     this.reminders.set(id, reminder);
     // Registered under its name (so GET /jobs lists it), then started.
-    this.scheduler.addTimeout(name, delayMs, () => this.fire(id, name)).start();
+    this.scheduler.addTimeout(name, delayMs, () => this.fire(id)).start();
 
     return reminder;
   }
@@ -31,12 +31,9 @@ export class RemindersService {
     return [...this.reminders.values()];
   }
 
-  private fire(id: number, name: string) {
+  private fire(id: number) {
     const reminder = this.reminders.get(id);
 
     if (reminder) reminder.firedAt = new Date().toISOString();
-
-    // A fired timeout stays registered, inactive; delete it to free the name.
-    this.scheduler.delete(name);
   }
 }

@@ -216,6 +216,22 @@ result. They throw if the expression or delay is invalid, or if the name is take
 A job added from inside a request belongs to the app, not to that request: it keeps running after the
 request ends, and isn't cancelled when the request is aborted.
 
+A timeout added with `addTimeout()` leaves the registry once it has fired and its callback has settled,
+whether it succeeded or threw. `list()` no longer includes it and its name can be used again, so
+`scheduleFeeding()` above works a second time for the same cat. The job that `addTimeout()` returned still
+has its `lastRun` and `lastError`.
+
+- Until the callback settles, the job stays registered, so shutdown waits for it. Its name is taken until
+  then: calling `addTimeout()` with the same name from inside the callback throws. To run the job again
+  after the same delay, call `start()` on it instead, which also keeps it registered. Do that as the
+  callback's last step: the delay counts from `start()`, and if it elapses while the callback is still
+  running, that run is skipped and the job is removed.
+- Only the timer firing removes the job. One you `stop()` first, or run early with `run()`, stays.
+- Calling `start()` on a timeout that has left the registry, by finishing or through `delete()`, registers
+  it again. It throws if another job has taken the name.
+- Calling `run()` on one doesn't register it, so shutdown doesn't wait for that run.
+- A `@Timeout()` method's job stays registered after it has run, inactive, so you can still look it up.
+
 To control an existing job, get it by name:
 
 ```ts title="src/cats/feeding.service.ts"
@@ -272,17 +288,17 @@ Decorator options:
 
 `SchedulerRegistry`:
 
-| Member                                    | Description                                                            |
-| ----------------------------------------- | ---------------------------------------------------------------------- |
-| `list()`                                  | Every registered job.                                                  |
-| `has(name)`                               | Whether a job with that name exists.                                   |
-| `get(name)`                               | The job; throws `No scheduled job named "..."` if there is none.       |
-| `addCron(name, expression, fn, options?)` | Registers a cron job (`options.timeZone`) and returns it, not started. |
-| `addInterval(name, ms, fn)`               | Registers an interval job and returns it, not started.                 |
-| `addTimeout(name, ms, fn)`                | Registers a one-off job and returns it, not started.                   |
-| `delete(name)`                            | Stops and removes the job; returns whether it existed.                 |
-| `stopAll()`                               | Stops every job.                                                       |
-| `logger`, `shutdownTimeout`               | The values set through the module options.                             |
+| Member                                    | Description                                                                   |
+| ----------------------------------------- | ----------------------------------------------------------------------------- |
+| `list()`                                  | Every registered job.                                                         |
+| `has(name)`                               | Whether a job with that name exists.                                          |
+| `get(name)`                               | The job; throws `No scheduled job named "..."` if there is none.              |
+| `addCron(name, expression, fn, options?)` | Registers a cron job (`options.timeZone`) and returns it, not started.        |
+| `addInterval(name, ms, fn)`               | Registers an interval job and returns it, not started.                        |
+| `addTimeout(name, ms, fn)`                | Registers a one-off job and returns it, not started. Removed once it has run. |
+| `delete(name)`                            | Stops and removes the job; returns whether it existed.                        |
+| `stopAll()`                               | Stops every job.                                                              |
+| `logger`, `shutdownTimeout`               | The values set through the module options.                                    |
 
 `ScheduledJob`:
 

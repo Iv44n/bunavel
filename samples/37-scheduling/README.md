@@ -57,8 +57,8 @@ curl -X POST localhost:3000/jobs/nope/run
 # {"statusCode":404,"message":"No scheduled job named \"nope\""}
 ```
 
-While a reminder is pending, `GET /jobs` lists it as `reminder-1` (kind `timeout`); once it fires,
-`RemindersService` deletes it from the registry. On shutdown (`enableShutdownHooks()`), every job
+While a reminder is pending, `GET /jobs` lists it as `reminder-1` (kind `timeout`); once it has
+fired, it leaves the registry. On shutdown (`enableShutdownHooks()`), every job
 stops and running ones get up to `shutdownTimeout` (5 s here) to finish.
 
 ## Test
