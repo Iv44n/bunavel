@@ -413,6 +413,11 @@ describe('formatSse()', () => {
   test('frames each kind of value', () => {
     expect(formatSse('a\r\nb\rc')).toBe('data: a\ndata: b\ndata: c\n\n');
     expect(formatSse(3)).toBe('data: 3\n\n');
+    expect(formatSse('')).toBe('data: \n\n');
+    expect(formatSse('a\rb')).toBe('data: a\ndata: b\n\n');
+    expect(formatSse({ data: 'a\nb' })).toBe('data: a\ndata: b\n\n');
+    expect(formatSse(['a\nb\rc'])).toBe('data: ["a\\nb\\rc"]\n\n');
+    expect(formatSse({ data: { x: 'a\r\nb' } })).toBe('data: {"x":"a\\r\\nb"}\n\n');
     expect(formatSse(null)).toBe('data: null\n\n');
     expect(formatSse({ data: undefined, retry: 10 })).toBe('retry: 10\n\n');
     expect(formatSse({ data: 'x', comment: 'a\nb' })).toBe(': a\n: b\ndata: x\n\n');

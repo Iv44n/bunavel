@@ -8,7 +8,7 @@ export function formatSse(message: unknown): string {
 
   if (message === undefined) return '';
 
-  if (!isMessage(message)) return `${dataLines(stringify(message))}\n`;
+  if (!isMessage(message)) return `data: ${stringify(message)}\n\n`;
 
   const { data, event, type, id, retry, comment } = message as SseMessage;
   let out = '';
@@ -24,7 +24,8 @@ export function formatSse(message: unknown): string {
 
   if (retry !== undefined) out += `retry: ${retryValue(retry)}\n`;
 
-  if (data !== undefined) out += dataLines(typeof data === 'string' ? data : stringify(data));
+  if (data !== undefined)
+    out += typeof data === 'string' ? dataLines(data) : `data: ${stringify(data)}\n`;
   // Browsers drop an event without a data line: a named event always gets one (empty data).
   else if (name !== undefined) out += 'data:\n';
 
@@ -48,6 +49,8 @@ function isMessage(value: unknown): value is SseMessage {
 }
 
 function dataLines(text: string): string {
+  if (!text.includes('\n') && !text.includes('\r')) return `data: ${text}\n`;
+
   let out = '';
 
   for (const line of text.split(LINE_BREAK)) out += `data: ${line}\n`;

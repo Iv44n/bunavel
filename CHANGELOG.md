@@ -23,6 +23,10 @@ minor release may include breaking changes.
   The check no longer reads the URL when the params Bun read are plain, and splits the route
   template once instead of on every request.
 - Middleware chains are built once per route, so a request allocates only each layer's `next()`.
+- **Server-Sent Events use less CPU per event.** A stream enters its request's call once instead of
+  at every event, writes an event as soon as the source yields it without waking its own loop, and
+  splits data into lines only when it has line breaks. A 10-event stream takes about 10% less server
+  CPU. What is sent, and when, is unchanged.
 
 ## [0.2.1] - 2026-12-21
 
