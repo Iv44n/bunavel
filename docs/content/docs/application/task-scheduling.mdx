@@ -29,9 +29,9 @@ export class AppModule {}
 ```
 
 When the app starts, the module finds every method decorated with `@Cron()`, `@Interval()` or
-`@Timeout()` on providers, controllers, module classes and enhancers built at boot, and starts it. That
-happens in the `onApplicationBootstrap` phase, after every module has initialized, so a job's dependencies
-are ready before its first run.
+`@Timeout()` on providers, controllers, module classes and enhancers built at boot, and starts it
+(unless it is [disabled](#disabling-a-job)). That happens in the `onApplicationBootstrap` phase, after
+every module has initialized, so a job's dependencies are ready before its first run.
 
 ## Cron jobs
 
@@ -181,6 +181,53 @@ async warmCache() {}
 
 Names are unique across the app: two jobs with the same name fail boot (`A scheduled job named "dup" already exists`).
 
+## Disabling a job
+
+`enabled: false` registers a job without starting it, for a job that should run only in some
+environments or on one instance of the app. All three decorators take it:
+
+```ts title="src/cats/cats-cleanup.service.ts"
+@Cron('0 3 * * *', { name: 'cats-cleanup', enabled: process.env.JOBS === 'on' })
+async removeStaleCats() {}
+```
+
+The default is `true`, and `enabled: undefined` means the default, so the job starts.
+
+Decorator options are evaluated once, when the class is defined, before the app and its providers
+exist. Injected configuration isn't available there: read `process.env`, or leave the job disabled and
+start it from code that has the configuration.
+
+Decorated jobs are registered during the `onApplicationBootstrap` phase, so `get()` throws for them in
+`onModuleInit()`. Start the job once the app has booted, or in the `onApplicationBootstrap()` hook of the
+module that imports `ScheduleModule.forRoot()` or of its providers:
+
+```ts title="src/app.module.ts"
+@Module({ imports: [ScheduleModule.forRoot(), CatsModule] })
+export class AppModule {
+  private readonly config = inject(ConfigService);
+  private readonly scheduler = inject(SchedulerRegistry);
+
+  onApplicationBootstrap() {
+    if (this.config.get('JOBS') === 'on') this.scheduler.get('cats-cleanup').start();
+  }
+}
+```
+
+A disabled job is still checked at boot, so an invalid schedule or a duplicate name fails there too. It
+never fires on its own, and `runOnInit` doesn't run it. It stays in the
+[`SchedulerRegistry`](#dynamic-jobs), inactive, where `run()` runs it once and `start()` begins its
+schedule:
+
+```ts
+const job = this.scheduler.get('cats-cleanup');
+
+await job.run(); // once, now; the job stays inactive
+job.start(); // from here on, on its schedule
+```
+
+`start()` doesn't apply `runOnInit`; call `run()` as well for a first run right away. An interval or a
+timeout counts its delay from `start()`, not from boot.
+
 ## Dynamic jobs
 
 `SchedulerRegistry` holds every job, decorated or added at runtime. Inject it to look jobs up, pause and
@@ -252,7 +299,8 @@ without removing them.
 Jobs start when the app initializes. `listen()` does that for you; a process that only runs schedules
 can call `app.init()` instead, or boot with `Bunavel.createApplicationContext()` (see
 [Standalone applications](/docs/standalone-applications)). The jobs keep the process alive until it is
-closed.
+closed. Disabled jobs don't: if nothing else holds it open, a process whose jobs are all disabled exits
+after boot.
 
 ```ts title="src/worker.ts"
 import { Bunavel } from 'bunavel';
@@ -278,13 +326,16 @@ when it is imported, and to the console otherwise.
 
 Decorator options:
 
-| Decorator                | Option      | Description                                                |
-| ------------------------ | ----------- | ---------------------------------------------------------- |
-| `@Cron(expr, options)`   | `name`      | Registry name. Default `ClassName.method`.                 |
-|                          | `timeZone`  | IANA time zone, such as `UTC`. Default: system local time. |
-|                          | `runOnInit` | Also run once immediately when the scheduler starts.       |
-| `@Interval(ms, options)` | `name`      | Registry name.                                             |
-| `@Timeout(ms, options)`  | `name`      | Registry name.                                             |
+| Decorator                | Option      | Description                                                    |
+| ------------------------ | ----------- | -------------------------------------------------------------- |
+| `@Cron(expr, options)`   | `name`      | Registry name. Default `ClassName.method`.                     |
+|                          | `timeZone`  | IANA time zone, such as `UTC`. Default: system local time.     |
+|                          | `runOnInit` | Also run once immediately when the scheduler starts.           |
+|                          | `enabled`   | `false` registers the job without starting it. Default `true`. |
+| `@Interval(ms, options)` | `name`      | Registry name.                                                 |
+|                          | `enabled`   | `false` registers the job without starting it. Default `true`. |
+| `@Timeout(ms, options)`  | `name`      | Registry name.                                                 |
+|                          | `enabled`   | `false` registers the job without starting it. Default `true`. |
 
 `SchedulerRegistry`:
 

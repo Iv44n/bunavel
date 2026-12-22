@@ -250,6 +250,175 @@ describe('decorated jobs', () => {
   });
 });
 
+describe('enabled', () => {
+  test('enabled: false registers each kind of job without starting it', async () => {
+    class Jobs {
+      ran: string[] = [];
+      @Cron('* * * * *', { name: 'cron', enabled: false, runOnInit: true })
+      cron() {
+        this.ran.push('cron');
+      }
+      @Interval(5, { name: 'interval', enabled: false })
+      interval() {
+        this.ran.push('interval');
+      }
+      @Timeout(5, { name: 'timeout', enabled: false })
+      timeout() {
+        this.ran.push('timeout');
+      }
+      @Timeout(5, { name: 'other' })
+      other() {
+        this.ran.push('other');
+      }
+    }
+    @Module({ imports: [ScheduleModule.forRoot()], providers: [Jobs] })
+    class M {}
+
+    const app = await start(M);
+    const registry = app.get(SchedulerRegistry);
+
+    await sleep(40);
+    expect(registry.list().map((j) => j.name)).toEqual(['cron', 'interval', 'timeout', 'other']);
+    expect(app.get(Jobs).ran).toEqual(['other']);
+
+    for (const name of ['cron', 'interval', 'timeout']) {
+      const job = registry.get(name);
+
+      expect(job.active).toBe(false);
+      expect(job.nextRun()).toBeNull();
+      expect(job.runs).toBe(0);
+    }
+  });
+
+  test('a disabled job can be run once, and started later', async () => {
+    class Jobs {
+      ran: string[] = [];
+      @Cron('0 0 1 1 *', { name: 'cron', enabled: false, runOnInit: true })
+      cron() {
+        this.ran.push('cron');
+      }
+      @Interval(10, { name: 'interval', enabled: false })
+      interval() {
+        this.ran.push('interval');
+      }
+      @Timeout(10, { name: 'timeout', enabled: false })
+      timeout() {
+        this.ran.push('timeout');
+      }
+    }
+    @Module({ imports: [ScheduleModule.forRoot()], providers: [Jobs] })
+    class M {}
+
+    const app = await start(M);
+    const registry = app.get(SchedulerRegistry);
+    const { ran } = app.get(Jobs);
+
+    for (const job of registry.list()) {
+      await job.run();
+      expect(job.active).toBe(false);
+    }
+
+    expect(ran).toEqual(['cron', 'interval', 'timeout']);
+
+    for (const job of registry.list()) {
+      job.start();
+      expect(job.active).toBe(true);
+      expect(job.nextRun()).toBeInstanceOf(Date);
+    }
+
+    await sleep(60);
+    expect(registry.get('cron').runs).toBe(1);
+    expect(registry.get('interval').runs).toBeGreaterThanOrEqual(2);
+    expect(registry.get('timeout').runs).toBe(2);
+    expect(registry.get('timeout').active).toBe(false);
+
+    await apps.pop()!.close();
+    expect(registry.list().some((j) => j.active)).toBe(false);
+  });
+
+  test('a disabled job can be started from onApplicationBootstrap, not onModuleInit', async () => {
+    let registeredOnInit: boolean | undefined;
+
+    class Jobs {
+      @Interval(60_000, { name: 'job', enabled: false })
+      job() {}
+    }
+    @Module({ providers: [Jobs] })
+    class Feature {}
+    @Module({ imports: [ScheduleModule.forRoot(), Feature] })
+    class M {
+      private readonly registry = inject(SchedulerRegistry);
+
+      onModuleInit() {
+        registeredOnInit = this.registry.has('job');
+      }
+
+      onApplicationBootstrap() {
+        this.registry.get('job').start();
+      }
+    }
+
+    const app = await start(M);
+
+    expect(registeredOnInit).toBe(false);
+    expect(app.get(SchedulerRegistry).get('job').active).toBe(true);
+  });
+
+  test.each([true, undefined])('enabled: %p starts the job', async (enabled) => {
+    class Jobs {
+      @Cron('0 0 1 1 *', { enabled, runOnInit: true })
+      cron() {}
+      @Interval(60_000, { enabled })
+      interval() {}
+      @Timeout(60_000, { enabled })
+      timeout() {}
+    }
+    @Module({ imports: [ScheduleModule.forRoot()], providers: [Jobs] })
+    class M {}
+
+    const registry = (await start(M)).get(SchedulerRegistry);
+
+    expect(registry.list().map((j) => j.active)).toEqual([true, true, true]);
+    expect(registry.get('Jobs.cron').runs).toBe(1);
+  });
+
+  test.each([
+    ['cron', Cron('every tuesday', { name: 'bad', enabled: false }), /"bad": Invalid cron/],
+    ['interval', Interval(0, { name: 'bad', enabled: false }), /"bad": interval must be/],
+    ['timeout', Timeout(Infinity, { name: 'bad', enabled: false }), /"bad": timeout must be/],
+  ] as const)('a disabled %s with an invalid schedule fails boot', async (_kind, job, message) => {
+    class Bad {
+      @job
+      run() {}
+    }
+    @Module({ imports: [ScheduleModule.forRoot()], providers: [Bad] })
+    class M {}
+
+    const app = await Bunavel.create(M);
+
+    apps.push(app);
+    await expect(listenLocal(app, { reusePort: false })).rejects.toThrow(message);
+  });
+
+  test('a disabled job still takes its name', async () => {
+    class Jobs {
+      @Interval(1000, { name: 'dup', enabled: false })
+      a() {}
+      @Interval(1000, { name: 'dup' })
+      b() {}
+    }
+    @Module({ imports: [ScheduleModule.forRoot()], providers: [Jobs] })
+    class M {}
+
+    const app = await Bunavel.create(M);
+
+    apps.push(app);
+    await expect(listenLocal(app, { reusePort: false })).rejects.toThrow(
+      /named "dup" already exists/,
+    );
+  });
+});
+
 describe('SchedulerRegistry', () => {
   test('is injectable and supports dynamic jobs, stop/start, list and delete', async () => {
     class Jobs {

@@ -5,4 +5,5 @@ export interface CronOptions {
   timeZone?: string;
   /** Also run once immediately when the scheduler starts. */
   runOnInit?: boolean;
+  enabled?: boolean;
 }

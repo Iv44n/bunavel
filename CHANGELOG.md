@@ -16,6 +16,10 @@ minor release may include breaking changes.
   middleware, request-scoped providers, header or media-type versioning, or request observers such
   as the logger module's access logs and telemetry); otherwise the route is served as usual. A
   `POST` or `@Sse()` route, a route with schemas, or a path with a `:param` or `*` fails at startup.
+- **`enabled` option for `@Cron()`, `@Interval()` and `@Timeout()`.** With `enabled: false` a job is
+  registered and its schedule checked at boot, but it isn't started and `runOnInit` doesn't run it, as
+  in `@Cron('0 3 * * *', { enabled: process.env.JOBS === 'on' })`. `SchedulerRegistry.get(name)` can
+  `start()` it later or `run()` it once. The default is `true`.
 
 ### Changed
 

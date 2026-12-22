@@ -14,7 +14,7 @@ function lifetime(wrapper: InstanceWrapper): string {
 
 /**
  * Finds @Cron/@Interval/@Timeout methods on every provider and controller (and on module
- * classes and enhancers built at boot), then starts them.
+ * classes and enhancers built at boot), then starts those that are enabled.
  */
 export class ScheduleExplorer {
   private readonly discovery = inject(DiscoveryService);
@@ -31,7 +31,7 @@ export class ScheduleExplorer {
       }),
       ...this.discovery.getControllers({ metadataKey: SCHEDULED }),
     ];
-    const started = [];
+    const jobs = [];
 
     for (const wrapper of found) {
       const cls = wrapper.metatype!;
@@ -67,12 +67,18 @@ export class ScheduleExplorer {
               ? this.registry.addInterval(name, def.ms, fn)
               : this.registry.addDeclaredTimeout(name, def.ms, fn);
 
-        started.push({ job, runOnInit: def.kind === 'cron' && def.options.runOnInit === true });
+        jobs.push({
+          job,
+          enabled: def.options.enabled !== false,
+          runOnInit: def.kind === 'cron' && def.options.runOnInit === true,
+        });
       }
     }
 
     // All jobs are validated before any start, so a bad expression fails boot cleanly.
-    for (const { job, runOnInit } of started) {
+    for (const { job, enabled, runOnInit } of jobs) {
+      if (!enabled) continue;
+
       job.start();
 
       if (runOnInit) void job.run();
