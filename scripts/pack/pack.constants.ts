@@ -35,6 +35,7 @@ export const ALLOWED_LITERALS: Record<string, string[]> = {
     '@bunavel/redis',
     '@bunavel/storage',
     '@bunavel/outbox',
+    '@bunavel/schedule',
     '@bunavel/queue',
     '@bunavel/drizzle',
     '@bunavel/microservices',

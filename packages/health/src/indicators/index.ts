@@ -3,6 +3,7 @@ export { redisCheck, type RedisCheckOptions } from './redis.indicator';
 export { s3Check, type S3CheckOptions } from './s3.indicator';
 export { queueCheck, type QueueCheckOptions } from './queue.indicator';
 export { outboxCheck, type OutboxCheckOptions } from './outbox.indicator';
+export { scheduleCheck, type ScheduleCheckOptions } from './schedule.indicator';
 export { drizzleCheck, type DrizzleCheckOptions } from './drizzle.indicator';
 export { prismaCheck, type PrismaCheckOptions } from './prisma.indicator';
 export { typeormCheck, type TypeOrmCheckOptions } from './typeorm.indicator';

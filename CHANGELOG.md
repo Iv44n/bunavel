@@ -8,6 +8,15 @@ minor release may include breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **`scheduleCheck()` in `bunavel/health`.** An indicator for the jobs in `SchedulerRegistry`: down
+  when a job is stopped or missing, when its last run failed, or, with `maxAgeMs`, when it hasn't
+  run for that long. `jobs` picks the jobs to watch, by default all of them. It reads this
+  instance's scheduler only, so an `@OnOneInstance()` tick that was skipped counts as a run.
+- **`startedAt` and `lastRunFailed` on `ScheduledJob`.** When the job last began scheduling, and
+  whether its last finished run threw (`lastError` stays set after a later success).
+
 ## [0.2.1] - 2026-12-21
 
 ### Added

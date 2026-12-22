@@ -87,6 +87,36 @@ custom('ledger', async (signal) => {
 
 The full list is in [Indicators](#indicators).
 
+### Scheduled jobs
+
+`scheduleCheck()` watches the jobs of [`ScheduleModule`](/docs/application/task-scheduling), decorated or added at runtime. `maxAgeMs` applies to every job the check watches, so give jobs with different schedules a check each:
+
+```ts title="src/app.module.ts"
+HealthModule.forRoot({
+  checks: [
+    scheduleCheck({ name: 'sync', jobs: ['sync'], maxAgeMs: 15 * 60_000 }), // every 5 minutes
+    scheduleCheck({ name: 'nightly', jobs: ['cats-cleanup'], maxAgeMs: 26 * 3_600_000 }),
+  ],
+}),
+```
+
+Without `jobs`, it watches every job registered when the check runs. A job is down when:
+
+- **It isn't scheduled.** It was stopped, never started, or no job has that name. A timeout that has fired is done, not down.
+- **Its last finished run failed.** It stays down until a run succeeds. A failed `@Timeout()` job doesn't run again on its own, so it stays down until you delete the job or run it again.
+- **It hasn't run for `maxAgeMs`.** The age counts from the start of the last run, or from when the job was started if that is later, so a job isn't stale just because the app booted or the job was resumed. Timeouts have no age limit.
+
+Set `maxAgeMs` above the longest gap between runs plus the longest run: a cron job for weekdays has a gap of three days, and a run in progress for longer than `maxAgeMs` is down too, which is how a hung job shows up.
+
+The check reads this instance's scheduler, not the cluster's. With [`@OnOneInstance()`](/docs/reliability/distributed-locks), a tick that an instance skips still counts as a successful run there. Only the owner reports the job's failures, and an up status elsewhere doesn't mean the job's work was done.
+
+<Callout type="warn">
+  Don't use `scheduleCheck()` for liveness. A job that fails because a dependency is down would
+  restart every pod, and a restart doesn't fix it. In readiness, a failing job takes the instance
+  out of rotation even when it can serve requests. When jobs share a process with an API, put the
+  check on [an endpoint of your own](#your-own-endpoints) that your monitoring reads.
+</Callout>
+
 ## Timeouts
 
 Checks run concurrently, each under its own timeout. The indicator's `timeout` wins, then `check(checks, { timeout })`, then `forRoot({ timeout })`. A check still pending at its timeout is reported down, and its `AbortSignal` aborts.
@@ -200,6 +230,7 @@ Each takes `name` and `timeout`; the name is the key in the response. Notes per 
 | `s3Check({ disk?, client? })`                                               | A one-key `ListObjectsV2` succeeds on the StorageModule disk, or the client you pass. Down reports S3's code.          | `s3`, `s3:<disk>`                       |
 | `queueCheck({ queues?, workers? })`                                         | Every QueueModule queue (or those named) answers, and with `workers` (default true) every worker is paused or running. | `queue`                                 |
 | `outboxCheck({ maxBacklog?, maxOldestPendingAgeMs?, maxLagMs?, maxDead? })` | The OutboxModule stats query succeeds and no limit you set is passed.                                                  | `outbox`                                |
+| `scheduleCheck({ jobs?, maxAgeMs? })`                                       | Every ScheduleModule job (or those named) is scheduled, its last run succeeded, and it ran within `maxAgeMs` if set.   | `schedule`                              |
 | `memoryCheck({ heapUsed?, rss? })`                                          | `process.memoryUsage()` is under each threshold you set.                                                               | `memory`                                |
 | `diskCheck({ path = '/', thresholdPercent?, minFree? })`                    | At most `thresholdPercent` of the space is used (`0.9` is 90%) and at least `minFree` is free.                         | `disk`                                  |
 | `httpCheck(url, { expectStatus?, method?, headers?, redirect? })`           | `fetch(url)` returns a status in `expectStatus`: a number, a list or a predicate, default any 2xx.                     | `http`                                  |
@@ -265,6 +296,7 @@ Bun's Redis and S3 clients take no signal, so a timed-out request stays open unt
 | `s3Check`           | Needs `s3:ListBucket`. Reports codes such as `NoSuchBucket`, `SignatureDoesNotMatch` or `ConnectionRefused`. Finds StorageModule even when it isn't global.                                                                                         |
 | `queueCheck`        | A paused worker is up with `paused: true`; a running one must not be closing. Each part gets 80% of the timeout. No queue means up. `data.queues` and `data.workers` give each part's state. Set `workers: false` in a process that only adds jobs. |
 | `outboxCheck`       | Reports `pending`, `ready`, `inFlight`, `dead`, `oldestPendingAgeMs` and `lagMs`; the message names the limit passed. Dead letters count only with `maxDead`. See [Transactional outbox](/docs/reliability/transactional-outbox).                   |
+| `scheduleCheck`     | `data.jobs` gives each job's state and `lastRun`. Messages never include the job's error. No job means up. See [Scheduled jobs](#scheduled-jobs).                                                                                                   |
 | `memoryCheck`       | `heapUsed` is JavaScriptCore's heap. Watch `rss` on a liveness-style endpoint: taking a leaking pod out of rotation doesn't restart it.                                                                                                             |
 | `diskCheck`         | Uses `statfs` from `node:fs/promises`. Free means space unprivileged users can write (`bavail`).                                                                                                                                                    |
 | `httpCheck`         | Defaults to `GET` with `redirect: 'follow'`. Discards the body and reports `statusCode`. A malformed URL fails at boot.                                                                                                                             |

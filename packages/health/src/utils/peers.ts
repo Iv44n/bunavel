@@ -3,8 +3,8 @@ import type { RedisClient, SQL } from 'bun';
 import { missing } from './missing-peer';
 
 /*
- * @bunavel/sql, /redis, /storage, /queue, /outbox, /drizzle and /microservices are optional peers: imported only by the
- * indicator that needs one, the first time it runs. The shapes below are what the
+ * @bunavel/sql, /redis, /storage, /queue, /outbox, /schedule, /drizzle and /microservices are optional peers: imported
+ * only by the indicator that needs one, the first time it runs. The shapes below are what the
  * indicators use of them, so this package typechecks (its sources ship as .ts) without
  * them installed. The specifiers stay literal so `bun build` still bundles a peer the app
  * has installed; `@ts-ignore` covers the case where it isn't (`@ts-expect-error` would
@@ -83,6 +83,31 @@ export async function loadOutbox(): Promise<{ Outbox: Token<OutboxLike> }> {
     return await import('@bunavel/outbox');
   } catch (error) {
     throw missing('@bunavel/outbox', 'OutboxModule', error);
+  }
+}
+
+export interface ScheduledJobLike {
+  readonly name: string;
+  readonly kind: 'cron' | 'interval' | 'timeout';
+  readonly active: boolean;
+  readonly runs: number;
+  readonly startedAt: Date | undefined;
+  readonly lastRun: Date | undefined;
+  readonly lastRunFailed: boolean;
+}
+
+export interface SchedulerRegistryLike {
+  list(): ScheduledJobLike[];
+}
+
+export async function loadSchedule(): Promise<{
+  SchedulerRegistry: Token<SchedulerRegistryLike>;
+}> {
+  try {
+    // @ts-ignore optional peer, may not be installed
+    return await import('@bunavel/schedule');
+  } catch (error) {
+    throw missing('@bunavel/schedule', 'ScheduleModule', error);
   }
 }
 

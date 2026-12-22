@@ -147,7 +147,9 @@ a warning is logged (`"slow" is still running; skipping this tick`).
 
 A job that throws, or whose promise rejects, doesn't crash the app or stop the schedule. The error is
 logged with the job's name (`"flaky" failed`), kept on the job as `lastError`, and the job runs again at
-its next time.
+its next time. A later success doesn't clear `lastError`; `lastRunFailed` says whether the last finished
+run threw. To report failing or stopped jobs from a health endpoint, use `scheduleCheck()` in
+[health checks](/docs/reliability/health-checks#scheduled-jobs).
 
 Each run executes outside any request, with a request id of its own, and the lines it logs carry it
 (see [Logging](/docs/application/logging)). Scheduled runs get access lines only when you opt in with
@@ -297,4 +299,6 @@ Decorator options:
 | `nextRun()`                | The next fire time, or `null` when inactive.                                         |
 | `running`                  | Whether a run is in progress.                                                        |
 | `runs`, `skipped`          | Runs started, and ticks skipped because the previous run was still going.            |
+| `startedAt`                | When `start()` last began scheduling, or `undefined` if it never did.                |
 | `lastRun`, `lastError`     | When the last run started, and the last error thrown.                                |
+| `lastRunFailed`            | Whether the last run to finish threw. A later success sets it back to `false`.       |

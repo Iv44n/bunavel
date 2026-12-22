@@ -292,6 +292,43 @@ describe('SchedulerRegistry', () => {
     expect(() => registry.get('heartbeat')).toThrow(/No scheduled job named "heartbeat"/);
   });
 
+  test('lastRunFailed follows the last finished run, while lastError is kept', async () => {
+    const registry = new SchedulerRegistry();
+    let fail = true;
+
+    registry.logger = captureLogger().logger;
+    const job = registry.addInterval('sometimes', 1000, async () => {
+      if (fail) throw new Error('nope');
+    });
+
+    expect(job.lastRunFailed).toBe(false);
+    await job.run();
+    expect(job.lastRunFailed).toBe(true);
+    fail = false;
+    const retry = job.run();
+
+    expect(job.lastRunFailed).toBe(true);
+    await retry;
+    expect(job.lastRunFailed).toBe(false);
+    expect((job.lastError as Error).message).toBe('nope');
+  });
+
+  test('startedAt is set by each start() of an inactive job and kept after stop()', async () => {
+    const job = new SchedulerRegistry().addInterval('paused', 1000, () => {});
+
+    expect(job.startedAt).toBeUndefined();
+    const first = job.start().startedAt!;
+
+    expect(first).toBeInstanceOf(Date);
+    expect(job.start().startedAt).toBe(first);
+    expect(job.nextRun()!.getTime()).toBeGreaterThan(first.getTime());
+    job.stop();
+    expect(job.startedAt).toBe(first);
+    await sleep(5);
+    expect(job.start().startedAt!.getTime()).toBeGreaterThan(first.getTime());
+    job.stop();
+  });
+
   test('manual run() never rejects and validates timer values', async () => {
     const registry = new SchedulerRegistry();
 

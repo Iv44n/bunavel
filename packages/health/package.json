@@ -2,7 +2,7 @@
   "name": "@bunavel/health",
   "version": "0.2.1",
   "private": true,
-  "description": "Health checks for bunavel: liveness and readiness endpoints, a HealthCheckService, and SQL, Redis, S3, queue, outbox, Drizzle, Prisma, Mongoose, TypeORM, microservice, memory, disk and HTTP indicators.",
+  "description": "Health checks for bunavel: liveness and readiness endpoints, a HealthCheckService, and SQL, Redis, S3, queue, outbox, schedule, Drizzle, Prisma, Mongoose, TypeORM, microservice, memory, disk and HTTP indicators.",
   "keywords": [
     "bun",
     "bunavel",
@@ -44,6 +44,7 @@
     "@bunavel/prisma": "workspace:*",
     "@bunavel/queue": "workspace:*",
     "@bunavel/redis": "workspace:*",
+    "@bunavel/schedule": "workspace:*",
     "@bunavel/sql": "workspace:*",
     "@bunavel/storage": "workspace:*",
     "@bunavel/typeorm": "workspace:*"
@@ -58,6 +59,7 @@
     "@bunavel/prisma": "workspace:^",
     "@bunavel/queue": "workspace:^",
     "@bunavel/redis": "workspace:^",
+    "@bunavel/schedule": "workspace:^",
     "@bunavel/sql": "workspace:^",
     "@bunavel/storage": "workspace:^",
     "@bunavel/typeorm": "workspace:^"
@@ -79,6 +81,9 @@
       "optional": true
     },
     "@bunavel/redis": {
+      "optional": true
+    },
+    "@bunavel/schedule": {
       "optional": true
     },
     "@bunavel/sql": {

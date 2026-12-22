@@ -9,11 +9,12 @@ export class ScheduledJob {
   runs = 0;
   /** Ticks skipped because the previous run was still in progress. */
   skipped = 0;
+  startedAt: Date | undefined = undefined;
   lastRun: Date | undefined = undefined;
   lastError: unknown = undefined;
+  lastRunFailed = false;
   private cronJob: CronJob | undefined = undefined;
   private timer: ReturnType<typeof setTimeout> | undefined = undefined;
-  private startedAt = 0;
   private current: Promise<void> | undefined = undefined;
 
   constructor(
@@ -92,8 +93,10 @@ export class ScheduledJob {
           }),
           () => runOutsideCall(() => this.fn()),
         );
+        this.lastRunFailed = false;
       } catch (error) {
         this.lastError = error;
+        this.lastRunFailed = true;
         this.logger.error(`"${this.name}" failed`, error);
       } finally {
         this.running = false;
@@ -120,7 +123,7 @@ export class ScheduledJob {
   }
 
   private startTimer(): void {
-    this.startedAt = Date.now();
+    this.startedAt = new Date();
 
     if (this.kind === 'cron') {
       // Bun computes the next fire only after the callback settles, so cron runs never stack.
@@ -156,11 +159,12 @@ export class ScheduledJob {
       return Bun.cron.parse(this.schedule as string, Date.now(), { tz: this.timeZone });
 
     const ms = this.schedule as number;
+    const startedAt = this.startedAt!.getTime();
 
-    if (this.kind === 'timeout') return new Date(this.startedAt + ms);
+    if (this.kind === 'timeout') return new Date(startedAt + ms);
 
-    const elapsed = Date.now() - this.startedAt;
+    const elapsed = Date.now() - startedAt;
 
-    return new Date(this.startedAt + (Math.floor(elapsed / ms) + 1) * ms);
+    return new Date(startedAt + (Math.floor(elapsed / ms) + 1) * ms);
   }
 }

@@ -18,6 +18,15 @@ export function checkName(where: string, name: unknown): string {
   return name;
 }
 
+export function limit(where: string, name: string, value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
+    throw new Error(`${where}: ${name} must be a number >= 0, got ${String(value)}`);
+
+  return value;
+}
+
 /** @internal Builds a built-in indicator, validating its name and timeout at boot. */
 export function defineIndicator(
   where: string,

@@ -2,7 +2,7 @@
 
 > An internal part of [`bunavel`](../bunavel/README.md), not published on its own: install `bunavel` and import this module from the `bunavel` entry named below.
 
-Health checks for bunavel: liveness and readiness endpoints, a `HealthCheckService`, and SQL, Redis, S3, queue, outbox, Drizzle, Prisma, Mongoose, TypeORM, microservice, memory, disk and HTTP indicators.
+Health checks for bunavel: liveness and readiness endpoints, a `HealthCheckService`, and SQL, Redis, S3, queue, outbox, schedule, Drizzle, Prisma, Mongoose, TypeORM, microservice, memory, disk and HTTP indicators.
 
 ## Install
 

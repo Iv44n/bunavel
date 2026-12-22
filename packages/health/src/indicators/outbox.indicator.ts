@@ -1,7 +1,7 @@
 import { HealthCheckError } from '../errors/health-check.error';
 import type { HealthData } from '../health.types';
 import type { HealthIndicator, IndicatorOptions } from '../interfaces/indicator.interface';
-import { defineIndicator, required } from '../utils/define-indicator';
+import { defineIndicator, limit, required } from '../utils/define-indicator';
 import { loadOutbox } from '../utils/peers';
 
 export interface OutboxCheckOptions extends IndicatorOptions {
@@ -13,15 +13,6 @@ export interface OutboxCheckOptions extends IndicatorOptions {
   maxLagMs?: number;
   /** Down when more messages than this are dead-lettered. Default: dead letters don't count. */
   maxDead?: number;
-}
-
-function limit(where: string, name: string, value: unknown): number | undefined {
-  if (value === undefined) return undefined;
-
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
-    throw new Error(`${where}: ${name} must be a number >= 0, got ${String(value)}`);
-
-  return value;
 }
 
 /**
