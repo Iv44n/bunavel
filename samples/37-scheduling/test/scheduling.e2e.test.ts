@@ -97,6 +97,26 @@ describe('scheduling (e2e)', () => {
     expect(app.get(SchedulerRegistry).has(`reminder-${reminder.id}`)).toBe(false);
   });
 
+  test('a reminder run by hand fires once: its timer is stopped', async () => {
+    const reminder = await request(app)
+      .post('/reminders')
+      .send({ message: 'water the plants', delayMs: 250 })
+      .expect(201)
+      .json<Reminder>();
+
+    await request(app).post(`/jobs/reminder-${reminder.id}/run`).expect(200);
+    expect(app.get(SchedulerRegistry).has(`reminder-${reminder.id}`)).toBe(false);
+    const firedAt = (await request(app).get('/reminders').expect(200).json<Reminder[]>()).find(
+      (r) => r.id === reminder.id,
+    )!.firedAt;
+
+    await Bun.sleep(300);
+    const later = await request(app).get('/reminders').expect(200).json<Reminder[]>();
+
+    expect(firedAt).not.toBeNull();
+    expect(later.find((r) => r.id === reminder.id)!.firedAt).toBe(firedAt);
+  });
+
   test('an unknown job is a 404', async () => {
     await request(app).post('/jobs/nope/run').expect(404);
   });

@@ -58,7 +58,8 @@ curl -X POST localhost:3000/jobs/nope/run
 ```
 
 While a reminder is pending, `GET /jobs` lists it as `reminder-1` (kind `timeout`); once it has
-fired, it leaves the registry. On shutdown (`enableShutdownHooks()`), every job
+fired, it leaves the registry. Run early with `POST /jobs/reminder-1/run`, it would stay armed and
+fire again, so `RemindersService` deletes it once it has run. On shutdown (`enableShutdownHooks()`), every job
 stops and running ones get up to `shutdownTimeout` (5 s here) to finish.
 
 ## Test

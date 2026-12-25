@@ -22,7 +22,7 @@ export class RemindersService {
 
     this.reminders.set(id, reminder);
     // Registered under its name (so GET /jobs lists it), then started.
-    this.scheduler.addTimeout(name, delayMs, () => this.fire(id)).start();
+    this.scheduler.addTimeout(name, delayMs, () => this.fire(id, name)).start();
 
     return reminder;
   }
@@ -31,9 +31,13 @@ export class RemindersService {
     return [...this.reminders.values()];
   }
 
-  private fire(id: number) {
+  private fire(id: number, name: string) {
     const reminder = this.reminders.get(id);
 
     if (reminder) reminder.firedAt = new Date().toISOString();
+
+    // The registry drops a timeout when its timer fires, but a run from POST /jobs/:name/run
+    // leaves the timer armed: delete it, so the reminder fires once.
+    this.scheduler.delete(name);
   }
 }
