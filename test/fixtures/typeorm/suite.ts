@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Bunavel, Module, type Application, type Class } from 'bunavel';
 import { HealthCheckService, HealthModule, typeormCheck } from 'bunavel/health';
 import {
@@ -189,7 +190,7 @@ export function typeormSuite(
       const app = await boot([root(), feature], [Users]);
       const { host, users } = app.get(Users);
       const fired: string[] = [];
-      let late!: Promise<unknown[]>;
+      let late!: () => Promise<unknown[]>;
 
       await host.withTransaction(async () => {
         await users.save({ name: 'a' });
@@ -201,14 +202,17 @@ export function typeormSuite(
           .catch(() => {});
         await host.afterCommit(() => void fired.push('outer'));
         expect(fired).toEqual([]);
-        late = new Promise((resolve) =>
-          setTimeout(async () => {
-            resolve([host.isTransactionActive(), await host.afterCommit(() => {}).catch((e) => e)]);
-          }, 5),
-        );
+        // The transaction's context, to run in once it has ended: a timer could fire before COMMIT does.
+        const inTransaction = AsyncLocalStorage.snapshot();
+
+        late = () =>
+          inTransaction(async () => [
+            host.isTransactionActive(),
+            await host.afterCommit(() => {}).catch((e: unknown) => e),
+          ]);
       });
       expect(fired).toEqual(['outer']);
-      const [active, error] = await late;
+      const [active, error] = await late();
 
       expect(active).toBe(false);
       expect(error).toBeInstanceOf(TransactionFinishedError);

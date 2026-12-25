@@ -57,11 +57,12 @@ class Orders {
   }
 
   @Transactional()
-  async outer(gate?: Promise<void>) {
+  async outer(gate?: Promise<void>, reached?: () => void) {
     await this.add(1);
     await this.savepoint(2, true).catch(() => {});
     await this.savepoint(3, false);
     await this.own(4); // commits on its own
+    reached?.();
     await gate;
     throw new Error('outer rolled back');
   }
@@ -151,9 +152,12 @@ describe.skipIf(!PG_URL)('@InjectPrisma() client in transactions (TEST_PG_URL)',
         const svc = await boot(module());
         let open!: () => void;
         const gate = new Promise<void>((resolve) => (open = resolve));
-        const outer = svc.outer(gate).catch((e: Error) => e.message);
+        let reached!: () => void;
+        // Waits for outer() to reach the gate, own(4) committed, rather than for a fixed time.
+        const atGate = new Promise<void>((resolve) => (reached = resolve));
+        const outer = svc.outer(gate, reached).catch((e: Error) => e.message);
 
-        await Bun.sleep(50);
+        await atGate;
         // Outside any transaction: the client, which sees only what committed (4).
         expect(await svc.ids()).toEqual([4]);
         await svc.host.withTransaction(async () => {

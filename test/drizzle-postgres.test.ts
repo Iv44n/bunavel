@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { SQL } from 'bun';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Bunavel, Module, type Application, type Class } from 'bunavel';
 import {
   DrizzleModule,
@@ -404,7 +405,7 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
     const app = await boot([DrizzleModule.forRoot({ client: pg(), ...rel })], [Orders]);
     const svc = app.get(Orders);
     const host = svc.host;
-    let late!: Promise<unknown[]>;
+    let late!: () => Promise<unknown[]>;
     const fired: string[] = [];
 
     await host.withTransaction(async () => {
@@ -416,21 +417,28 @@ describe.skipIf(!PG_URL)('DrizzleModule on Postgres (TEST_PG_URL)', () => {
         })
         .catch(() => {});
       await host.afterCommit(() => void fired.push('outer'));
-      late = new Promise((resolve) =>
-        setTimeout(async () => {
-          resolve([
-            host.isTransactionActive(),
-            () => host.sql,
-            await host.afterCommit(() => {}).catch((e: unknown) => e),
-          ]);
-        }, 5),
-      );
+      // The transaction's context, to run in once it has ended: a timer could fire before COMMIT does.
+      const inTransaction = AsyncLocalStorage.snapshot();
+
+      late = () =>
+        inTransaction(async () => [
+          host.isTransactionActive(),
+          // Read in the ended transaction's context: an empty one throws too.
+          (() => {
+            try {
+              return host.sql;
+            } catch (error) {
+              return error;
+            }
+          })(),
+          await host.afterCommit(() => {}).catch((e: unknown) => e),
+        ]);
     });
     expect(fired).toEqual(['outer']);
-    const [active, sql, hook] = await late;
+    const [active, sql, hook] = await late();
 
     expect(active).toBe(false);
-    expect(sql as () => unknown).toThrow(/needs a transaction/);
+    expect((sql as Error).message).toMatch(/needs a transaction/);
     expect(hook).toBeInstanceOf(TransactionFinishedError);
     await host.withTransaction(async () => {
       await expect(
